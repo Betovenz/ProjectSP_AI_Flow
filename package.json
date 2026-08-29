@@ -1,0 +1,21 @@
+{
+  "name": "genclip",
+  "version": "0.1.0",
+  "private": true,
+  "description": "GenClip Studio — product video generation via Google Flow, brokered through the GenClip Chrome extension.",
+  "type": "module",
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "electron .",
+    "bridge": "node server/bridge.mjs",
+    "watch": "node tools/watchdog.mjs",
+    "watch:app": "node tools/watchdog.mjs app",
+    "watch:dev": "node tools/watchdog.mjs dev",
+    "check": "node --check server/bridge.mjs && node --check server/runner.mjs && node --check server/store.mjs && node --check shared/prompt.mjs && node --check shared/catalog.mjs && node --check web/app.js && node --check electron/main.js && node --check tools/watchdog.mjs"
+  },
+  "engines": { "node": ">=20" },
+  "dependencies": {},
+  "devDependencies": {
+    "electron": "^33.2.0"
+  }
+}

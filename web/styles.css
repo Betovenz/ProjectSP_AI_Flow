@@ -1,0 +1,719 @@
+/* GenClip Studio — light theme, ported from the handoff design tokens.
+ *
+ * The rule that shapes everything here: this is a full-screen desktop app with NO
+ * page-level scroll. Only result blocks (queue table, log, product list) scroll.
+ * That means every nested flex/grid container needs `min-height:0`, and the ONE
+ * element allowed to scroll in a column is `flex:1 1 auto; min-height:0; overflow-y:auto`.
+ *
+ * No shadows, no gradient backgrounds, no floating cards — 1px lines divide
+ * everything. That is the identity of this theme; do not add elevation back.
+ */
+
+:root {
+  --bg: #ffffff;
+  --bg-subtle: #fafbfc;
+  --bg-inset: #fbfcfd;
+
+  --text: #14181f;
+  --text-secondary: #374151;
+  --text-muted: #4b5563;
+  --text-subtle: #6b7280;
+  --text-faint: #8b919b;
+  --text-faint-2: #9aa1ac;
+
+  --border: #e6e8ec;
+  --border-strong: #dcdfe5;
+  --border-faint: #f0f2f5;
+
+  --accent: #1668e3;
+  --accent-hover: #0f57c4;
+  --accent-bg: #e8f0fd;
+  --accent-bg-hover: #f2f7ff;
+  --accent-border: #b9d2fb;
+
+  --success: #16a34a;
+  --danger: #dc2626;
+  --danger-text: #b91c1c;
+  --danger-bg: #fef4f4;
+  --warning: #b45309;
+  --purple: #7c3aed;
+
+  --track: #eceef2;
+  --hover: #f4f6f9;
+  --hover-nav: #eef1f5;
+  --skeleton: repeating-linear-gradient(135deg, #f3f5f8 0 6px, #e9edf2 6px 12px);
+
+  --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --ui: "Noto Sans Thai", "Helvetica Neue", Helvetica, Arial, sans-serif;
+
+  /* ── layout sizes ──────────────────────────────────────────────────────
+   * Every fixed width in the app reads from here, so ONE media query below
+   * compacts the whole layout instead of a dozen scattered overrides.
+   *
+   * These are the handoff design's exact values, and they add up to its
+   * 1560px minimum: sidebar 264 + page padding 26·2 + queue table 886
+   * (its column minimums plus gaps) + column gap 26 + rail 320 = 1548.
+   * A 1366px laptop is the common case though, and a whole app scrolling
+   * sideways is worse than a slightly tighter one — so the breakpoints
+   * below shrink these, and only these. */
+  --sidebar-w: 264px;
+  --rail-w: 320px;
+  --gutter: 26px;          /* page horizontal padding AND main column gap */
+  --head-pad: 20px;
+  --col-gap: 14px;         /* between cells inside the queue table */
+  --qcol-project: 200px;   /* the two flexible queue columns' minimums */
+  --qcol-pipeline: 210px;
+  --preset-w: 240px;       /* Setting Prompt: left (preset list) column */
+  --preview-w: 300px;      /* Setting Prompt: right (live preview) column */
+}
+
+/* ~1366px laptops: the most common real screen. Fits without page scroll. */
+@media (max-width: 1559px) {
+  :root {
+    --sidebar-w: 212px;
+    --rail-w: 286px;
+    --gutter: 18px;
+    --head-pad: 14px;
+    --col-gap: 10px;
+    --qcol-project: 150px;
+    --qcol-pipeline: 150px;
+    --preset-w: 190px;
+    --preview-w: 250px;
+  }
+  .pagehead h1 { font-size: 22px; }
+}
+
+/* ~1280px and the odd 1152px netbook — last step before it gives up and
+ * scrolls. Below this the queue table genuinely has no room left. */
+@media (max-width: 1339px) {
+  :root {
+    --sidebar-w: 196px;
+    --rail-w: 258px;
+    --gutter: 14px;
+    --col-gap: 8px;
+    --qcol-project: 128px;
+    --qcol-pipeline: 122px;
+    --preset-w: 168px;
+    --preview-w: 224px;
+  }
+  .pagehead h1 { font-size: 20px; }
+  .metrics { gap: 16px; }
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  background: var(--bg);
+}
+
+body {
+  font-family: var(--ui);
+  font-size: 14px;
+  color: var(--text);
+}
+
+a { color: var(--accent); text-decoration: none; }
+a:hover { color: #0b4fb5; text-decoration: underline; }
+button { font: inherit; color: inherit; cursor: pointer; }
+input, textarea, select { font: inherit; color: inherit; }
+h1, h2, h3, p { margin: 0; }
+
+::-webkit-scrollbar { width: 11px; height: 11px; }
+::-webkit-scrollbar-track { background: var(--bg); }
+::-webkit-scrollbar-thumb { background: #d3d7de; border: 3px solid var(--bg); border-radius: 9px; }
+::-webkit-scrollbar-thumb:hover { background: #b6bcc6; }
+
+.mono { font-family: var(--mono); }
+.hidden { display: none !important; }
+
+/* ───────────────────────────────────────────────── app shell */
+.app {
+  height: 100vh;
+  /* Not the design's 1560 — the variables above compact the layout to fit a
+   * 1366 laptop first. This is the floor where the queue table stops fitting
+   * at all, and below it the window scrolls sideways rather than mangling. */
+  min-width: 1120px;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+/* ── top bar ─────────────────────────────────────────────── */
+.topbar {
+  height: 52px;
+  display: grid;
+  grid-template-columns: var(--sidebar-w) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 0 var(--gutter) 0 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+.brand {
+  display: flex; align-items: center; gap: 10px; height: 52px;
+  padding: 0 14px; min-width: 0;
+}
+.brand-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.brand-mark {
+  width: 24px; height: 24px; border-radius: 6px;
+  background: var(--accent); display: grid; place-items: center;
+}
+.brand-name { font-size: 15px; font-weight: 600; letter-spacing: -.2px; }
+.brand-name span { color: var(--text-subtle); font-weight: 400; }
+
+.searchbox {
+  display: grid; grid-template-columns: 34px minmax(0, 1fr);
+  align-items: center; height: 32px; max-width: 420px;
+  border: 1px solid var(--border-strong); border-radius: 7px; background: var(--bg);
+}
+.searchbox > span { display: grid; place-items: center; color: var(--text-faint); }
+.searchbox input {
+  height: 30px; border: 0; background: transparent; outline: none;
+  font-size: 13px; min-width: 0; padding-right: 12px;
+}
+
+.topbar-right { display: flex; align-items: center; gap: 8px; }
+.chip {
+  display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 11px;
+  border: 1px solid var(--border); border-radius: 7px;
+  font-size: 12px; color: var(--text-muted); font-family: var(--mono);
+  white-space: nowrap;
+}
+
+/* ── buttons ─────────────────────────────────────────────── */
+.btn {
+  height: 30px; padding: 0 12px; border-radius: 7px;
+  border: 1px solid var(--border); background: var(--bg);
+  font-size: 12.5px; color: var(--text-secondary); white-space: nowrap;
+}
+.btn:hover { background: var(--hover); }
+.btn:disabled { opacity: .45; cursor: not-allowed; }
+.btn:disabled:hover { background: var(--bg); }
+
+.btn-primary {
+  border-color: var(--accent); background: var(--accent); color: #fff;
+  font-size: 13px; font-weight: 500; padding: 0 14px;
+}
+.btn-primary:hover { background: var(--accent-hover); }
+.btn-primary:disabled:hover { background: var(--accent); }
+
+.btn-accent { color: var(--accent); }
+.btn-accent:hover { background: var(--accent-bg-hover); }
+
+.btn-danger { color: var(--danger-text); }
+.btn-danger:hover { background: var(--danger-bg); }
+
+.btn-sm { height: 26px; padding: 0 10px; border-radius: 6px; font-size: 12px; }
+.btn-icon {
+  width: 30px; height: 30px; padding: 0; display: grid; place-items: center;
+  color: var(--text-subtle);
+}
+
+/* ── body: sidebar + main ────────────────────────────────── */
+.body { min-height: 0; display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr); }
+
+.sidebar {
+  min-height: 0; display: flex; flex-direction: column;
+  border-right: 1px solid var(--border); background: var(--bg-subtle);
+  padding: 12px 10px;
+}
+.nav { display: flex; flex-direction: column; gap: 2px; min-height: 0; overflow-y: auto; }
+.nav button {
+  height: 38px; display: grid; grid-template-columns: 24px minmax(0, 1fr) auto;
+  align-items: center; gap: 11px; padding: 0 10px;
+  border-radius: 7px; border: 0; background: transparent; text-align: left;
+}
+.nav button:hover { background: var(--hover-nav); }
+.nav button.on { background: var(--accent-bg); }
+.nav b { display: grid; place-items: center; color: var(--text-faint); }
+.nav button.on b { color: var(--accent); }
+.nav span {
+  font-size: 13.5px; font-weight: 400; color: var(--text-secondary);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.nav button.on span { color: var(--accent); font-weight: 600; }
+.nav i {
+  font-style: normal; font-size: 11px; color: var(--text-faint-2); font-family: var(--mono);
+}
+
+.sidebar-foot { margin-top: auto; display: flex; flex-direction: column; gap: 9px; padding-top: 12px; }
+.hr { height: 1px; background: var(--border); }
+.sidebar-stats { display: flex; flex-direction: column; gap: 7px; padding: 0 4px; }
+.sidebar-stats > div {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  font-size: 12px; color: var(--text-muted);
+}
+/* Not a flex row: text-overflow has no effect on a flex container's anonymous
+ * text child, so "GenClip Extension" wrapped to two lines in a narrow sidebar
+ * instead of truncating. A plain block with the dot flowing inline ellipsises. */
+.sidebar-stats span {
+  display: block; min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sidebar-stats span .dot { margin-right: 7px; vertical-align: 1px; }
+.sidebar-stats small {
+  flex: 0 1 auto; color: var(--text-faint-2); font-family: var(--mono);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-faint-2); flex: none; display: inline-block; }
+.dot.ok { background: var(--success); }
+.dot.busy { background: var(--accent); }
+.dot.bad { background: var(--danger); }
+.dot.wait { background: var(--purple); }
+
+.main { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+
+.pagehead {
+  flex: 0 0 auto; padding: var(--head-pad) var(--gutter) 14px;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  align-items: flex-start; gap: 20px;
+}
+.pagehead h1 { font-size: 26px; font-weight: 600; letter-spacing: -.5px; margin-bottom: 4px; }
+.pagehead p { color: var(--text-subtle); font-size: 13.5px; }
+.metrics { display: flex; gap: 26px; align-items: flex-start; }
+.metrics > div { display: flex; flex-direction: column; gap: 2px; white-space: nowrap; }
+.metrics small { font-size: 12px; color: var(--text-subtle); }
+.metrics strong { font-size: 19px; font-weight: 600; font-family: var(--mono); }
+
+.pagebody { flex: 1 1 auto; min-height: 0; padding: 0 var(--gutter) 14px; overflow: hidden; }
+.page { height: 100%; }
+.page:not(.on) { display: none; }
+
+/* ── status bar ──────────────────────────────────────────── */
+.statusbar {
+  height: 34px; display: flex; align-items: center; gap: 16px; padding: 0 14px;
+  border-top: 1px solid var(--border); background: var(--bg-subtle);
+  font-size: 11.5px; color: var(--text-subtle); font-family: var(--mono);
+}
+.statusbar span { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
+/* The media path is the only variable-length item — it yields first so the
+ * counters and version on either side of it never get pushed off. */
+.statusbar .push { margin-left: auto; min-width: 0; }
+.statusbar .ellipsis { display: block; overflow: hidden; text-overflow: ellipsis; }
+
+/* ───────────────────────────────────────────────── shared page furniture */
+.col { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.col-head {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; min-height: 34px; border-bottom: 1px solid var(--border);
+}
+.col-head h2 {
+  font-size: 13px; font-weight: 600; color: var(--text-secondary);
+  min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* Four buttons in the Setting Prompt header — wrapping is the only honest
+ * option once the centre column narrows; squeezing them clips the labels. */
+.col-head .actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+
+.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.field > small { font-size: 12px; color: var(--text-subtle); }
+.field input, .field select {
+  height: 34px; border: 1px solid var(--border-strong); border-radius: 7px;
+  background: var(--bg); padding: 0 9px; font-size: 13px; outline: none; min-width: 0;
+}
+.field input { padding: 0 11px; }
+.field input:focus, .field select:focus, .field textarea:focus { border-color: var(--accent); }
+.field textarea {
+  resize: none; border: 1px solid var(--border-strong); border-radius: 8px;
+  background: var(--bg); padding: 9px 11px; font-size: 13px; line-height: 1.6; outline: none;
+}
+.field .hint { font-size: 11.5px; color: var(--text-faint); line-height: 1.5; }
+.grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+
+.note {
+  padding: 11px 12px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg-inset); font-size: 12.5px; color: var(--text-subtle); line-height: 1.65;
+}
+.empty {
+  padding: 28px 12px; text-align: center; color: var(--text-faint); font-size: 13px; line-height: 1.7;
+}
+
+.pill {
+  padding: 3px 8px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg-inset); color: var(--text-muted);
+  font-size: 11.5px; font-family: var(--mono);
+}
+.filter-pill {
+  height: 30px; padding: 0 12px; border-radius: 99px;
+  border: 1px solid var(--border); background: var(--bg);
+  color: var(--text-muted); font-size: 12.5px;
+}
+.filter-pill:hover { background: var(--hover); }
+.filter-pill.on {
+  background: var(--accent-bg); border-color: var(--accent-border); color: var(--accent);
+}
+
+.bar { display: block; height: 4px; border-radius: 99px; background: var(--track); overflow: hidden; }
+.bar b { display: block; height: 100%; background: var(--accent); border-radius: 99px; }
+
+.status-cell { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; white-space: nowrap; }
+
+/* ───────────────────────────────────────────────── dashboard */
+.dash { height: 100%; display: grid; grid-template-columns: minmax(0, 1fr) var(--rail-w); gap: var(--gutter); }
+
+/* The toolbar is the one row that genuinely can't always fit — filter pills plus
+ * three action buttons. Let it wrap to a second line instead of pushing the
+ * table's own width up (which is what forced the whole page to scroll). */
+.queue-tools {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
+  padding-bottom: 12px; flex-wrap: wrap;
+}
+.queue-filter {
+  display: grid; grid-template-columns: 32px minmax(0, 1fr); align-items: center;
+  height: 32px; width: 180px; flex: 1 1 140px; max-width: 260px;
+  border: 1px solid var(--border-strong); border-radius: 7px;
+}
+.queue-filter > span { display: grid; place-items: center; color: var(--text-faint-2); }
+.queue-filter input {
+  height: 30px; border: 0; background: transparent; outline: none;
+  font-size: 13px; min-width: 0; padding-right: 10px;
+}
+
+.qrow {
+  display: grid;
+  grid-template-columns:
+    28px
+    minmax(var(--qcol-project), 1.5fr)
+    minmax(84px, 110px)
+    minmax(var(--qcol-pipeline), 1.4fr)
+    minmax(96px, 118px)
+    minmax(58px, 78px)
+    34px;
+  align-items: center; gap: var(--col-gap); padding: 0 4px;
+}
+.qhead {
+  flex: 0 0 auto; height: 34px; border-bottom: 1px solid var(--border);
+  font-size: 11.5px; font-weight: 500; color: var(--text-subtle);
+}
+.qbody .qrow { min-height: 56px; border-bottom: 1px solid var(--border-faint); }
+.qbody .qrow:hover { background: var(--bg-subtle); }
+.qrow .no { font-size: 12px; color: var(--text-faint-2); font-family: var(--mono); }
+.qrow .project { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.qrow .project strong {
+  font-size: 13.5px; font-weight: 500;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.qrow .project small {
+  font-size: 12px; color: var(--text-subtle);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.qrow .model {
+  font-size: 12.5px; color: var(--accent); font-family: var(--mono);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.qrow .pipeline { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.qrow .pipeline small {
+  font-size: 12px; color: var(--text-muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.qrow .eta { font-size: 12.5px; color: var(--text-muted); font-family: var(--mono); }
+.qrow .menu {
+  width: 28px; height: 28px; border: 0; background: transparent; color: var(--text-faint-2);
+  border-radius: 6px; display: grid; place-items: center; padding: 0;
+}
+.qrow .menu:hover { background: var(--hover-nav); color: var(--text-secondary); }
+
+.rail { min-height: 0; display: grid; grid-template-rows: minmax(0, auto) minmax(140px, 1fr); gap: 16px; }
+.rail h2 { font-size: 13px; font-weight: 600; color: var(--text-secondary); }
+
+.clip-grid {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: max-content; gap: 10px;
+}
+.clip-card { border: 1px solid var(--border); border-radius: 9px; overflow: hidden; background: var(--bg); }
+.clip-card .thumb {
+  height: 64px; background: var(--skeleton); display: grid; place-items: center;
+  position: relative; cursor: pointer;
+}
+.clip-card .thumb img { width: 100%; height: 100%; object-fit: cover; }
+.clip-card .thumb .tag {
+  position: absolute; right: 5px; bottom: 5px; padding: 1px 5px; border-radius: 4px;
+  background: rgba(20, 24, 31, .72); color: #fff; font-size: 9.5px; font-family: var(--mono);
+}
+.clip-card .meta { padding: 7px 9px 9px; display: flex; flex-direction: column; gap: 2px; }
+.clip-card .meta strong {
+  font-size: 11.5px; font-weight: 500;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.clip-card .meta small { font-size: 10.5px; color: var(--text-faint); font-family: var(--mono); }
+
+.logbox {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  border: 1px solid var(--border); border-radius: 9px; background: var(--bg-inset);
+  padding: 9px 11px; font-family: var(--mono); font-size: 11.5px; line-height: 1.9;
+}
+.logbox > div { display: grid; grid-template-columns: 48px 34px minmax(0, 1fr); gap: 8px; }
+.logbox .t { color: var(--text-faint-2); }
+.logbox .msg { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tag-OK { color: var(--success); }
+.tag-GEN { color: var(--accent); }
+.tag-WRN { color: var(--warning); }
+.tag-ERR { color: var(--danger); }
+.tag-ADB { color: var(--purple); }
+.tag-DEV { color: var(--text-faint-2); }
+
+/* ───────────────────────────────────────────────── ค้นหาสินค้า */
+.product-page { height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 16px; }
+.product-body { min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) var(--rail-w); gap: var(--gutter); }
+
+.intake {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  gap: 10px; align-items: center;
+}
+.intake-multi { grid-column: 2; }
+.intake-box {
+  display: grid; grid-template-columns: 36px minmax(0, 1fr); align-items: center;
+  height: 40px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg);
+}
+.intake-box > span { display: grid; place-items: center; color: var(--text-faint); }
+.intake-box input {
+  height: 38px; border: 0; background: transparent; outline: none;
+  font-size: 13px; min-width: 0; padding-right: 12px;
+}
+.intake-multi {
+  resize: none; border: 1px solid var(--border-strong); border-radius: 8px;
+  background: var(--bg); padding: 9px 11px; font-size: 13px; line-height: 1.6;
+  outline: none; font-family: var(--mono);
+}
+.intake-go { height: 40px; padding: 0 20px; border-radius: 8px; font-size: 13.5px; }
+.intake-alt { height: 40px; padding: 0 16px; border-radius: 8px; font-size: 13px; }
+
+/* segmented control — วางลิงค์ / ค้นหาคำ */
+.seg { display: flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; height: 40px; }
+.seg button {
+  height: 100%; padding: 0 14px; border: 0; background: var(--bg);
+  font-size: 13px; color: var(--text-secondary); white-space: nowrap;
+}
+.seg button + button { border-left: 1px solid var(--border); }
+.seg button:hover { background: var(--hover); }
+.seg button.on { background: var(--accent-bg); color: var(--accent); font-weight: 600; }
+
+/* one scraped product */
+.prod {
+  display: grid; grid-template-columns: 28px 112px minmax(0, 1fr);
+  gap: 14px; padding: 16px 4px; border-bottom: 1px solid var(--border-faint);
+}
+.prod:hover { background: var(--bg-subtle); }
+.prod > .pick { padding-top: 3px; }
+/* One image only — the thumbnail strip the handoff design showed was three empty
+ * skeleton tiles in practice, since a product built from a search hit carries a
+ * single card photo. */
+.prod-shots { min-width: 0; }
+.prod-shots .main {
+  height: 100px; border-radius: 8px; background: var(--skeleton);
+  display: grid; place-items: center; overflow: hidden;
+}
+.prod-shots .main img { width: 100%; height: 100%; object-fit: cover; }
+.prod-main { min-width: 0; display: flex; flex-direction: column; gap: 7px; }
+.prod-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
+.prod-title strong { font-size: 15px; font-weight: 600; line-height: 1.4; }
+.prod-title span { flex: 0 0 auto; font-size: 15px; font-weight: 600; font-family: var(--mono); }
+.prod-url {
+  font-size: 12px; color: var(--accent); font-family: var(--mono);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.prod-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.prod-tags span {
+  padding: 3px 9px; border: 1px solid var(--border); border-radius: 99px;
+  color: var(--text-muted); font-size: 11.5px;
+}
+.prod-order { font-size: 11.5px; color: var(--text-faint); font-family: var(--mono); }
+
+/* one search result (keyword mode) */
+.hit {
+  display: grid; grid-template-columns: 28px 52px minmax(0, 1fr) 128px;
+  gap: 12px; align-items: center; padding: 10px 4px; border-bottom: 1px solid var(--border-faint);
+}
+.hit:hover { background: var(--bg-subtle); }
+.hit .shot { height: 52px; border-radius: 6px; background: var(--skeleton); overflow: hidden; }
+.hit .shot img { width: 100%; height: 100%; object-fit: cover; }
+.hit-main { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.hit-main strong {
+  font-size: 13px; font-weight: 500;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.hit-meta { font-size: 11.5px; color: var(--text-subtle); font-family: var(--mono); }
+.hit-score { display: flex; flex-direction: column; gap: 4px; }
+.hit-score .total {
+  font-size: 13px; font-weight: 600; font-family: var(--mono); color: var(--accent); text-align: right;
+}
+.hit-bars { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; }
+.hit-bars i { display: block; height: 4px; border-radius: 99px; background: var(--track); overflow: hidden; }
+.hit-bars i b { display: block; height: 100%; background: var(--accent); }
+
+.check-row {
+  display: grid; grid-template-columns: 17px minmax(0, 1fr); align-items: center; gap: 10px;
+  font-size: 13px; color: var(--text-secondary);
+}
+.check-row input { width: 17px; height: 17px; accent-color: var(--accent); margin: 0; }
+
+/* threshold filters — label on the left, value box right, unit after it */
+.thresholds { display: flex; flex-direction: column; gap: 10px; }
+.thresholds label {
+  display: grid; grid-template-columns: minmax(0, 1fr) 72px 18px;
+  gap: 8px; align-items: center;
+}
+.thresholds span { font-size: 12px; color: var(--text-subtle); }
+.thresholds input {
+  height: 30px; border: 1px solid var(--border-strong); border-radius: 7px;
+  background: var(--bg); padding: 0 8px; font-size: 12.5px; outline: none;
+  text-align: right; min-width: 0; width: 100%;
+}
+.thresholds input:focus { border-color: var(--accent); }
+/* An active threshold is the one thing on this panel that changes the result, so
+ * it has to be visible at a glance — otherwise "why are there only 3 results" is
+ * a hunt through four boxes that all look the same. */
+.thresholds input.on { border-color: var(--accent); background: var(--accent-bg); color: var(--accent); }
+.thresholds i { font-style: normal; font-size: 11.5px; color: var(--text-faint); }
+
+.match-count { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.match-count > span:first-child { font-size: 12px; color: var(--text-subtle); }
+.match-count b { font-size: 19px; font-weight: 600; font-family: var(--mono); color: var(--accent); }
+.match-count em { font-style: normal; font-size: 12px; font-family: var(--mono); color: var(--text-faint); }
+.match-count.none b { color: var(--danger); }
+
+/* ───────────────────────────────────────────────── setting prompt */
+.prompt-page {
+  height: 100%; display: grid;
+  grid-template-columns: var(--preset-w) minmax(0, 1fr) var(--preview-w);
+  gap: var(--gutter);
+}
+.preset-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-top: 8px; display: flex; flex-direction: column; gap: 2px; }
+.preset-list button {
+  text-align: left; padding: 9px 10px; border-radius: 7px; border: 0;
+  background: transparent; display: flex; flex-direction: column; gap: 2px;
+}
+.preset-list button:hover { background: var(--hover-nav); }
+.preset-list button.on { background: var(--accent-bg); }
+.preset-list strong { font-size: 13px; font-weight: 400; color: var(--text); }
+.preset-list button.on strong { color: var(--accent); font-weight: 600; }
+.preset-list small { font-size: 11.5px; color: var(--text-faint); font-family: var(--mono); }
+
+.prompt-form {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  padding: 14px 0; display: flex; flex-direction: column; gap: 16px;
+}
+.section-label {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  font-size: 12px; color: var(--text-subtle);
+}
+.scene-row {
+  display: grid; grid-template-columns: 74px minmax(0, 1fr) 30px;
+  align-items: start; gap: 12px; padding: 12px 0; border-top: 1px solid var(--border-faint);
+}
+.scene-row > strong {
+  font-size: 11.5px; font-weight: 600; color: var(--text-subtle);
+  font-family: var(--mono); padding-top: 9px;
+}
+.scene-row textarea {
+  height: 54px; resize: none; border: 1px solid var(--border-strong); border-radius: 8px;
+  background: var(--bg); padding: 8px 10px; font-size: 12.5px; line-height: 1.55; outline: none;
+}
+.scene-row .del {
+  width: 28px; height: 28px; margin-top: 5px; border-radius: 6px;
+  border: 1px solid var(--border); background: var(--bg); color: var(--danger-text);
+  display: grid; place-items: center; font-size: 14px; padding: 0;
+}
+.scene-row .del:hover { background: var(--danger-bg); }
+
+.dir-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.dir-grid .custom { margin-top: 6px; }
+
+.preview-box {
+  padding: 11px 12px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg-inset); font-size: 12px; line-height: 1.75;
+  color: var(--text-secondary); font-family: var(--mono);
+  white-space: pre-wrap; word-break: break-word;
+}
+/* Flow handshake check — one row per step, so a failure names the step */
+.fstep {
+  display: grid; grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: baseline; gap: 8px; padding: 6px 0;
+  border-bottom: 1px solid var(--border-faint); font-size: 12.5px;
+}
+.fstep:last-child { border-bottom: 0; }
+.fstep .mark { font-family: var(--mono); font-size: 12px; }
+.fstep.ok .mark { color: var(--success); }
+.fstep.bad .mark { color: var(--danger); }
+.fstep.skip { opacity: .45; }
+.fstep .what { color: var(--text-secondary); min-width: 0; }
+.fstep .what em {
+  display: block; font-style: normal; font-size: 11.5px;
+  color: var(--text-faint); font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+.fstep.bad .what em { color: var(--danger-text); font-family: var(--ui); }
+.fstep .ms { font-size: 11px; color: var(--text-faint); font-family: var(--mono); }
+
+.preview-shot {
+  border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--skeleton);
+}
+.preview-shot img { display: block; width: 100%; }
+
+/* ───────────────────────────────────────────────── placeholder pages */
+.placeholder {
+  height: 100%; display: grid; place-items: center;
+  border: 1px dashed var(--border); border-radius: 9px; background: var(--bg-inset);
+}
+.placeholder div { text-align: center; max-width: 460px; padding: 24px; }
+.placeholder h3 { font-size: 15px; font-weight: 600; color: var(--text-secondary); margin-bottom: 8px; }
+.placeholder p { font-size: 13px; color: var(--text-subtle); line-height: 1.75; }
+
+/* ───────────────────────────────────────────────── modal (video preview) */
+.backdrop {
+  position: fixed; inset: 0; background: rgba(20, 24, 31, .48);
+  display: grid; place-items: center; z-index: 40;
+}
+.backdrop[hidden] { display: none; }
+.modal {
+  width: min(520px, 90vw); max-height: 86vh; display: flex; flex-direction: column;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
+}
+.modal-head {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; padding: 12px 14px; border-bottom: 1px solid var(--border);
+}
+.modal-head strong { font-size: 13.5px; font-weight: 600; }
+.modal video { display: block; width: 100%; max-height: 70vh; background: #000; }
+
+/* Expanded log — wide and tall, because the rail version truncates every line */
+.modal-log { width: min(1080px, 92vw); height: 84vh; }
+.modal-log .modal-head { flex-wrap: wrap; }
+.logbox-big {
+  flex: 1 1 auto; min-height: 0; border: 0; border-radius: 0;
+  background: var(--bg-inset); padding: 10px 14px; font-size: 12px; line-height: 1.85;
+}
+/* The rail clips messages to one line to keep the column narrow; in the popup the
+ * whole point is reading them, so they wrap instead. */
+.logbox-big > div { grid-template-columns: 62px 38px minmax(0, 1fr); }
+.logbox-big .msg { white-space: pre-wrap; overflow: visible; text-overflow: clip; word-break: break-word; }
+.log-filter {
+  height: 26px; width: 200px; border: 1px solid var(--border-strong); border-radius: 6px;
+  background: var(--bg); padding: 0 9px; font-size: 12px; outline: none;
+}
+.log-filter:focus { border-color: var(--accent); }
+.modal-foot {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; padding: 9px 14px; border-top: 1px solid var(--border);
+  font-size: 12px; color: var(--text-subtle);
+}
+.modal-foot .mono { font-size: 11.5px; color: var(--text-faint); }
+
+/* ───────────────────────────────────────────────── toast */
+.toast {
+  position: fixed; left: 50%; bottom: 52px; transform: translateX(-50%);
+  max-width: 640px; padding: 10px 16px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--bg);
+  font-size: 13px; color: var(--text-secondary); z-index: 60;
+}
+.toast[hidden] { display: none; }
+.toast.bad { border-color: #f3c9c9; background: var(--danger-bg); color: var(--danger-text); }
