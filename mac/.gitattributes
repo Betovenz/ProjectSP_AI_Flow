@@ -1,0 +1,4 @@
+# The mac launchers are shell scripts: they MUST stay LF and stay executable,
+# or macOS answers a double-click with "bad interpreter: /bin/bash^M".
+*.command text eol=lf
+*.sh text eol=lf

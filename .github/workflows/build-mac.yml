@@ -1,0 +1,158 @@
+# Build the macOS portable app on GitHub's own Macs.
+#
+# For the case where there is no Mac to hand: the runner does exactly what
+# mac/build-portable-mac.command does on a real machine, and hands back a zip.
+#
+# Run it from the Actions tab -> "Build macOS app" -> Run workflow.
+#
+# TWO builds come out, and which one somebody needs depends on their Mac:
+#   arm64  M1/M2/M3/M4 — native, faster
+#   x64    Intel Macs  — also runs on Apple Silicon through Rosetta 2
+# Electron ships one runtime per architecture, so a single "universal" download
+# is not something this can produce without lipo-ing two builds together, and a
+# 500 MB download to save a click is a bad trade. Build both, hand out the one
+# that matches.
+#
+# What this canNOT do: tell you the app actually opens. Nobody is looking at a
+# screen on the runner. It proves the bundle assembles, the module graph is
+# complete, the extension is whole and the signature applies — the same checks
+# the local build runs — and nothing beyond that.
+
+name: Build macOS app
+
+on:
+  workflow_dispatch:
+    inputs:
+      include_ffmpeg:
+        description: "ใส่ ffmpeg/ffprobe ไปกับแอปด้วย (ถ้าไม่ใส่ ต้องมี ffmpeg บนเครื่องปลายทางเอง)"
+        type: boolean
+        default: true
+  push:
+    tags:
+      - "v*"
+
+# One build at a time per branch/tag. macOS runners bill at 10x the Linux rate on
+# private repos, and two queued runs of the same commit are 10x of nothing.
+concurrency:
+  group: build-mac-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+
+    strategy:
+      # Intel and Apple Silicon fail for unrelated reasons; one dying should not
+      # throw away the other one's 15 minutes.
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14      # Apple Silicon
+            arch: arm64
+          - runner: macos-13      # Intel
+            arch: x64
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20        # package.json engines: >=20
+          cache: npm
+
+      # `npm ci` is the right call when the lockfile matches, but this lockfile is
+      # written on Windows and electron's postinstall pulls a per-platform binary,
+      # so a mismatch here is expected rather than exceptional.
+      - name: Install dependencies
+        run: npm ci || npm install
+
+      - name: Check the runner really is ${{ matrix.arch }}
+        run: |
+          echo "runner arch : $(uname -m)"
+          echo "node arch   : $(node -p 'process.arch')"
+          test -d node_modules/electron/dist/Electron.app \
+            || { echo "::error::npm install did not produce Electron.app"; exit 1; }
+
+      # Optional and allowed to fail: the static-build hosts are somebody's
+      # personal server, and a flaky download must not cost the whole run. When
+      # it does fail the app still builds — it falls back to ffmpeg on PATH, and
+      # the summary at the end says so.
+      - name: Fetch ffmpeg
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.include_ffmpeg }}
+        continue-on-error: true
+        id: ffmpeg
+        run: node mac/tools/get-ffmpeg-mac.mjs
+
+      # The .command wrapper is for humans — it ends in a "press Enter" pause and
+      # exists to set up a login shell's PATH. In CI the underlying scripts are
+      # called directly, in the same order, so the two paths cannot drift.
+      - name: Generate the app icon
+        run: node mac/tools/make-icns.mjs
+
+      - name: Syntax check
+        run: |
+          npm run check
+          for f in mac/app/main-mac.js mac/tools/*.mjs; do node --check "$f"; done
+
+      - name: Build
+        run: node mac/tools/build-portable-mac.mjs
+
+      - name: Verify the signature
+        run: |
+          cd "dist/GenClipStudio-mac"
+          codesign --verify --deep --strict --verbose=2 "GenClip Studio.app"
+          spctl --assess --type execute "GenClip Studio.app" || \
+            echo "::notice::Gatekeeper rejects it, as expected for an ad-hoc signature — right-click > Open on first launch"
+
+      # THE step that makes the download usable. actions/upload-artifact rebuilds
+      # its own zip from a flat file list: symlinks are followed and flattened,
+      # and the executable bit is dropped. Both are fatal to an .app — the
+      # frameworks are held together by symlinks, and a Contents/MacOS binary
+      # without +x cannot be launched at all. ditto writes a real macOS archive
+      # that keeps links, permissions and the code signature intact, and that
+      # single file is what gets uploaded.
+      - name: Pack the bundle with ditto
+        run: |
+          cd dist
+          ditto -c -k --sequesterRsrc --keepParent \
+            "GenClipStudio-mac" "GenClipStudio-mac-${{ matrix.arch }}.zip"
+          ls -lh "GenClipStudio-mac-${{ matrix.arch }}.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GenClipStudio-mac-${{ matrix.arch }}
+          path: dist/GenClipStudio-mac-${{ matrix.arch }}.zip
+          retention-days: 14
+          compression-level: 0   # already a zip; re-compressing only costs time
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## GenClip Studio — macOS ${{ matrix.arch }}"
+            echo
+            if [ "${{ steps.ffmpeg.outcome }}" = "success" ]; then
+              echo "- ffmpeg: ใส่มาให้แล้ว"
+            else
+              echo "- ffmpeg: **ไม่ได้ใส่มา** — บนเครื่อง Mac ให้รัน \`brew install ffmpeg\` หรือ \`./mac/get-ffmpeg-mac.command\`"
+            fi
+            echo "- ลายเซ็น: ad-hoc (ไม่ใช่ Developer ID) ครั้งแรกต้องคลิกขวา > Open"
+            echo
+            echo '### โหลดมาแล้วทำยังไง'
+            echo '1. แตกไฟล์ zip ของ GitHub แล้วแตก `GenClipStudio-mac-${{ matrix.arch }}.zip` ข้างในอีกที'
+            echo '2. เปิด Terminal แล้วลบ quarantine (ไฟล์ที่โหลดผ่านเน็ตจะโดนติดมา):'
+            echo '   ```'
+            echo '   xattr -dr com.apple.quarantine ~/Downloads/GenClipStudio-mac'
+            echo '   ```'
+            echo '3. คลิกขวาที่ `GenClip Studio.app` > Open > Open'
+            echo '4. โหลด `extension/` เข้า chrome://extensions แบบ Load unpacked'
+          } >> "$GITHUB_STEP_SUMMARY"

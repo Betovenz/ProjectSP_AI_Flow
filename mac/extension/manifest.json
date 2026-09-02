@@ -1,0 +1,68 @@
+{
+  "manifest_version": 3,
+  "name": "GenClip",
+  "version": "0.1.0",
+  "description": "GenClip — ตัวกลางเชื่อม Shopee และ Google Flow เข้ากับแอป GenClip Studio ที่รันบนเครื่องคุณ",
+  "icons": {
+    "16": "icons/genclip-16.png",
+    "32": "icons/genclip-32.png",
+    "48": "icons/genclip-48.png",
+    "128": "icons/genclip-128.png"
+  },
+  "action": {
+    "default_title": "GenClip",
+    "default_popup": "src/popup/popup.html",
+    "default_icon": {
+      "16": "icons/genclip-16.png",
+      "32": "icons/genclip-32.png"
+    }
+  },
+  "background": {
+    "service_worker": "src/background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "alarms",
+    "cookies",
+    "scripting",
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "https://shopee.co.th/*",
+    "https://*.shopee.co.th/*",
+    "https://s.shopee.co.th/*",
+    "https://shope.ee/*",
+    "https://shp.ee/*",
+    "https://labs.google/*",
+    "https://*.google.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["https://shopee.co.th/*", "https://*.shopee.co.th/*"],
+      "js": ["src/content/shopee.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "comment": "MAIN-world fetch helper. Shopee's API rejects requests that lack the headers its own client sets, so the actual fetch has to run in the page context. shopee.js (ISOLATED) drives it over window.postMessage.",
+      "matches": ["https://shopee.co.th/*", "https://*.shopee.co.th/*"],
+      "js": ["src/content/shopee-api.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://labs.google/*"],
+      "js": ["src/content/flow.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "comment": "MAIN-world probe for Google Flow. The HTTP calls themselves run bridge-side (server/flow-client.mjs) — see the header comment in flow-api.js. This only reports whether grecaptcha.enterprise is live on the page.",
+      "matches": ["https://labs.google/*"],
+      "js": ["src/content/flow-api.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ]
+}
