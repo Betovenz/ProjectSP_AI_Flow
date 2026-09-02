@@ -53,7 +53,12 @@ export const ACTION = {
   STATUS: "status",                 // which sites have a usable logged-in tab
   SHOPEE_SEARCH: "shopee.search",   // keyword -> ranked item list (api/v4/search/search_items)
   SHOPEE_PRODUCT: "shopee.product", // itemid/shopid -> full PDP detail (api/v4/pdp/get_pc)
-  SHOPEE_OFFER: "shopee.offer",     // affiliate commission lookup (api/v3/offer/product/list)
+  SHOPEE_OFFER: "shopee.offer",     // affiliate commission lookup by KEYWORD (api/v3/offer/product/list)
+  // One product's affiliate detail, by item id. Nothing constructs that request:
+  // the offer page is opened and its OWN api/v3/offer/product call is captured
+  // (ref5/Shop Tool does exactly this) — see offerItem() in content/shopee.js.
+  SHOPEE_OFFER_ITEM: "shopee.offerItem",
+  SHOPEE_REVIEWS: "shopee.reviews", // buyer review VIDEOS from the comments (api/v2/item/get_ratings)
   FLOW_ENSURE_TAB: "flow.ensureTab",
   // The actual Flow HTTP calls (session/project/upload/generate/poll/resolve) run
   // BRIDGE-SIDE (server/flow-client.mjs, plain Node fetch — no CORS concept there

@@ -23,7 +23,7 @@ const PORT = Number(process.argv[2] || process.env.PORT || DEFAULT_PORT);
 const BASE = `http://127.0.0.1:${PORT}`;
 
 // Matches Shopee's live "modern" search-card shape (item_card_displayed_asset +
-// item_data), confirmed against ref3's own parser — see the comment above
+// item_data), confirmed against ref5/Shop Tool's own parser — see the comment above
 // normaliseItem() in server/shopee.mjs. Using the real shape here is the whole point:
 // a fake that used the old assumed shape masked the parsing bug this file exists to
 // catch. rating/image are the two fields that shape does NOT confirm, so they are
@@ -57,6 +57,11 @@ const sample = (n) => ({
   image: `test-image-hash-${n}`,
   item_rating: { rating_star: 4 + (n % 10) / 10, rating_count: [5, 3, 8, 20, 60 * n] },
 });
+
+// Base URL for fake review-clip files. Set it to something an HTTP fetch can
+// actually reach and SHOPEE_REVIEWS hands back real, downloadable clips, which is
+// what exercises the download + ffprobe half of /api/reviews.
+const FAKE_CLIP_BASE = (process.env.GENCLIP_FAKE_CLIP_BASE || "").replace(/\/+$/, "");
 
 async function handle({ action, data }) {
   switch (action) {
@@ -104,8 +109,101 @@ async function handle({ action, data }) {
       };
     }
 
-    case ACTION.SHOPEE_OFFER:
-      return { rates: (data.items || []).map((it, i) => ({ ...it, rate: 3 + (i % 8) })) };
+    case ACTION.SHOPEE_REVIEWS: {
+      // Set GENCLIP_FAKE_CAPTCHA to an itemid to make that one product trip
+      // Shopee's verify page. The halt it causes stops the WHOLE queue, which is
+      // the single most important behaviour on this path and impossible to
+      // exercise otherwise — a real captcha cannot be summoned on demand.
+      if (process.env.GENCLIP_FAKE_CAPTCHA && String(data.itemid) === process.env.GENCLIP_FAKE_CAPTCHA) {
+        throw new Error("Shopee ขอให้ยืนยันตัวตน (verify/captcha) — เปิด shopee.co.th ยืนยันก่อน");
+      }
+      // Deliberately returns FEWER videos than asked for whenever more than 3 are
+      // requested. "I asked for 20 and this product has 3" is the normal case on
+      // Shopee and the path most likely to be mishandled, so the fake makes it the
+      // default rather than something you have to go looking for.
+      const want = Math.max(1, Math.min(Number(data.limit) || 6, 20));
+      const available = Math.min(want, 3);
+      const n = Number(String(data.itemid).slice(-1)) || 1;
+      return {
+        videos: Array.from({ length: available }, (_, i) => ({
+          // Point GENCLIP_FAKE_CLIP_BASE at a directory served over HTTP to exercise
+          // the real download + ffprobe path; without it the URLs are unreachable on
+          // purpose, which is the OTHER case worth testing.
+          url: FAKE_CLIP_BASE
+            ? `${FAKE_CLIP_BASE}/${i + 1}.mp4`
+            : `https://play-tx.shopee.co.th/fake/${data.shopid}_${data.itemid}_${i + 1}.mp4`,
+          cover: `test-image-hash-${n}`,
+          duration: 8 + i * 3,
+          ratingId: String(70000 + i),
+          stars: 5 - (i % 2),
+          comment: ["ของดีมาก ส่งไว แนะนำเลยค่ะ", "ใช้แล้วเห็นผลจริง", "คุ้มราคา"][i % 3],
+          author: `buyer_${i + 1}`,
+        })),
+        requested: want,
+        scannedRatings: 50,
+        ratingsWithVideo: available,
+      };
+    }
+
+    case ACTION.SHOPEE_OFFER: {
+      // The affiliate offer list is a PRODUCT SOURCE, not a rate lookup — every
+      // row carries name, price, sales, rating and commission together, which is
+      // the whole reason autosearch searches it directly when a commission filter
+      // is on (see ref4/shopee-finder mapItem).
+      if (!data.keyword) return { items: [], rates: [], scanned: 0 };
+      const items = [];
+      const rates = [];
+      for (let n = 1; n <= 12; n += 1) {
+        if (n % 3 === 0) continue;              // a third are not in the offer list
+        const itemid = String(9000 + n);
+        const rate = 3 + (n % 8);
+        items.push({
+          itemid, shopid: "5551",
+          name: `${data.keyword} รุ่นทดสอบ ${n} พร้อมส่ง`,
+          image: "https://cf.shopee.co.th/file/fake",
+          price: 120 + n * 37,
+          monthlySold: 50 * n,
+          historicalSold: 500 * n,
+          shopName: "ร้านทดสอบ",
+          rating: 4 + (n % 10) / 10,
+          commissionRate: rate,
+          hasExtraComm: n % 5 === 0,
+          isFreeSample: n % 4 === 0,
+          isOfficialShop: n % 2 === 0,
+          link: `https://shopee.co.th/product/5551/${itemid}`,
+        });
+        rates.push({ shopid: "5551", itemid, rate, hasExtra: n % 5 === 0, freeSample: n % 4 === 0 });
+      }
+      return { items, rates, scanned: items.length };
+    }
+
+    case ACTION.SHOPEE_OFFER_ITEM: {
+      // Shaped like what the real offer page's own request returns — field names
+      // and units copied from ref5/Shop Tool's reader, which is the only written
+      // record of them. Every third item has no commission block at all, matching
+      // the listings that simply are not in the affiliate programme.
+      const itemid = String(data.itemid || "");
+      const n = Number(itemid.slice(-2)) || 1;
+      if (n % 3 === 0) return { itemid, payload: { data: { batch_item_for_item_card_full: { itemid } } } };
+      return {
+        itemid,
+        payload: {
+          data: {
+            batch_item_for_item_card_full: {
+              itemid, price: (120 + n) * 100000, historical_sold: 300 + n, sold: 40 + n, stock: 900,
+            },
+            // 7500 -> 7.5%
+            commission_rate_detail: {
+              seller_commission_detail: {
+                default_exist_commission_rate: String((n % 9) * 1000 + 500),
+                live_streaming_default_exist_commission_rate: "12000",
+              },
+            },
+            affiliate_promoted_last_7days: 5,
+          },
+        },
+      };
+    }
 
     case ACTION.FLOW_ENSURE_TAB:
       return { ok: true, hasComposer: true, tier: "x20" };

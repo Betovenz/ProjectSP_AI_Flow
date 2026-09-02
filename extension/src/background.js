@@ -30,13 +30,16 @@ async function siteStatus() {
     chrome.tabs.query({ url: ["https://shopee.co.th/*", "https://*.shopee.co.th/*"] }),
     chrome.tabs.query({ url: ["https://labs.google/*"] }),
   ]);
-  // Only a www tab can serve the API calls; an affiliate-only tab is reported as such
-  // so the UI does not claim readiness it does not have.
-  const shopeeDetail = api.length
-    ? `${api.length} แท็บ`
-    : any.length ? "มีแต่แท็บ affiliate" : "ไม่มีแท็บ Shopee";
+  // BOTH origins are load-bearing now and both are kept open (openWorkTabs), so the
+  // status reports both rather than only the www one: a commission search fails on
+  // a missing affiliate tab exactly as a keyword search fails on a missing www tab,
+  // and "1 แท็บ" said nothing about which one was there.
+  const affiliate = any.length - api.length;
+  const shopeeDetail = api.length || affiliate
+    ? `www ${api.length} · affiliate ${Math.max(0, affiliate)}`
+    : "ไม่มีแท็บ Shopee";
   return {
-    shopee: { ok: api.length > 0, detail: shopeeDetail },
+    shopee: { ok: api.length > 0 && affiliate > 0, detail: shopeeDetail },
     flow: { ok: flow.length > 0, detail: flow.length ? `${flow.length} แท็บ` : "ไม่มีแท็บ Flow" },
   };
 }
@@ -158,6 +161,18 @@ async function shopeeTab() {
   return tab;
 }
 
+// The commission endpoint lives on the affiliate origin and needs the Shopee
+// session cookie. Only a SAME-SITE caller gets that cookie sent: an extension
+// service worker is cross-site, so its fetches arrive signed-out no matter what
+// host permissions say. ref5/Shop Tool (ref/FindAff) sidesteps it by running inside the
+// affiliate page itself — so do we.
+const AFFILIATE_PATTERNS = ["https://affiliate.shopee.co.th/*"];
+const AFFILIATE_URL = "https://affiliate.shopee.co.th/offer/product_offer";
+
+async function affiliateTab() {
+  return ensureTab(AFFILIATE_PATTERNS, AFFILIATE_URL);
+}
+
 const SHOPEE_ASK = { files: SHOPEE_FILES, mainFiles: SHOPEE_MAIN_FILES };
 const FLOW_ASK = { files: FLOW_FILES, mainFiles: FLOW_MAIN_FILES };
 
@@ -181,8 +196,7 @@ function wait(ms) {
 // Runs INSIDE the Flow tab via chrome.scripting.executeScript({world:"MAIN"}) —
 // no closure over anything in this file, only its own params and the page's own
 // `grecaptcha` (which only exists in that page context, not here in the service
-// worker). Ported from ref1's mintRecaptchaInPage (extension/src/background.js,
-// C:\Users\Blue\Documents\Blue Viral Beta) verbatim.
+// worker). Ported from ref1's mintRecaptchaInPage verbatim.
 async function mintRecaptchaInPage(siteKey, captchaAction) {
   try {
     if (typeof grecaptcha === "undefined" || !grecaptcha.enterprise) {
@@ -196,6 +210,57 @@ async function mintRecaptchaInPage(siteKey, captchaAction) {
     return { token, error: null };
   } catch (error) {
     return { token: null, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/**
+ * Buyer review videos, with ref4's product-page fallback.
+ *
+ * The fallback is the part that actually makes this work, and leaving it out is
+ * why the first version came back "สแกนรีวิว 0 รายการ" for every product.
+ * `get_ratings` is served differently depending on what page is asking: fired
+ * from the Shopee home page it answers 200 with an EMPTY ratings array (or an
+ * error code like 903099), and fired from the product's own page it answers
+ * properly. `fetch()` cannot fake that — Referer is a forbidden header, so the
+ * browser drops any we set. The only way to have the right referer is to
+ * genuinely be on the right page.
+ *
+ * So: try where we are, and if that comes back empty or refused, navigate the
+ * tab to the product and ask again. Ported from ref4/shopee-finder
+ * (src/background.js fetchReviews).
+ */
+async function fetchReviewsWithFallback(tabId, data) {
+  const productUrl = `https://shopee.co.th/product/${data.shopid}/${data.itemid}`;
+
+  const ask = () => askTab(tabId, { bsp: "shopee.reviews", data }, SHOPEE_ASK);
+
+  let out = null;
+  let firstError = "";
+  try {
+    out = await ask();
+  } catch (err) {
+    firstError = err.message;
+  }
+
+  // "Scanned nothing" is the signature of asking from the wrong page — a product
+  // with genuinely no reviews still reports the ratings it scanned.
+  const emptyScan = out && !out.scannedRatings;
+  if (out && !emptyScan) return out;
+
+  await chrome.tabs.update(tabId, { url: productUrl, active: false });
+  await waitForComplete(tabId);
+  // Shopee's PDP finishes "loading" before its client-side session wiring is up;
+  // asking immediately gets the same empty answer the navigation was meant to fix.
+  await wait(1500);
+
+  try {
+    return await ask();
+  } catch (err) {
+    // Report the SECOND failure — it happened on the page that was supposed to
+    // work, so it is the one worth acting on.
+    throw new Error(firstError && firstError !== err.message
+      ? `${err.message} (ก่อนหน้านี้: ${firstError})`
+      : err.message);
   }
 }
 
@@ -223,16 +288,26 @@ async function dispatch(command) {
       return askTab(tab.id, { bsp: "shopee.product", data }, SHOPEE_ASK);
     }
 
-    case ACTION.SHOPEE_OFFER: {
+    case ACTION.SHOPEE_REVIEWS: {
+      // get_ratings lives on the www origin, NOT affiliate — same tab as search.
       const tab = await shopeeTab();
+      return fetchReviewsWithFallback(tab.id, data);
+    }
+
+    case ACTION.SHOPEE_OFFER: {
+      // MUST run in a tab on the affiliate origin — see AFFILIATE_PATTERNS below.
+      const tab = await affiliateTab();
       return askTab(tab.id, { bsp: "shopee.offer", data }, SHOPEE_ASK);
     }
+
+    case ACTION.SHOPEE_OFFER_ITEM:
+      return offerItemDetail(data);
 
     case ACTION.FLOW_ENSURE_TAB: {
       // Opened in the BACKGROUND (ensureTab defaults active:false) — a real,
       // signed-in Flow tab scores a clean reCAPTCHA regardless of whether the
       // operator is looking at it, and there is no more UI to click, so it never
-      // needs to be brought forward. ref2's own comment on this: pulling the
+      // needs to be brought forward. ref6's own comment on this: pulling the
       // operator to labs.google tempts a fresh sign-in, which rotates the session
       // token and breaks the saved cookie.
       const tab = await ensureTab(FLOW_PATTERNS, FLOW_URL);
@@ -317,6 +392,39 @@ async function dispatch(command) {
   }
 }
 
+/**
+ * One product's affiliate commission, taken from the offer page itself.
+ *
+ * There is no by-item-id endpoint to call — see the long comment in
+ * content/shopee-api.js. So this does what ref5/Shop Tool does: navigate a tab to
+ * the product's own offer page, let the page make its request, and read the
+ * response the MAIN-world helper captured on the way past.
+ *
+ * The tab is opened in the BACKGROUND and closed afterwards. A dedicated
+ * throwaway tab rather than reusing the operator's affiliate tab, because this
+ * navigates — hijacking a tab they were reading, once per product, for a run that
+ * can be dozens of products long, is not a reasonable thing to do to someone.
+ */
+async function offerItemDetail(data) {
+  const itemid = String(data?.itemid || "");
+  if (!itemid) throw new Error("ต้องมี itemid");
+  const url = `https://affiliate.shopee.co.th/offer/product_offer/${itemid}?utm_content=genclip`;
+
+  const tab = await chrome.tabs.create({ url, active: false });
+  try {
+    await waitForComplete(tab.id, 45_000);
+    // A verify wall replaces the document, so the offer page never loads and there
+    // is nothing to capture. Say which it was rather than reporting an empty result.
+    const fresh = await chrome.tabs.get(tab.id);
+    if (/\/verify\/(captcha|traffic)/.test(fresh.url || "")) {
+      return { itemid, payload: null, verified: true };
+    }
+    return await askTab(tab.id, { bsp: "shopee.offerItem", data: { itemid } }, SHOPEE_ASK);
+  } finally {
+    chrome.tabs.remove(tab.id).catch(() => {});
+  }
+}
+
 async function resolveShortLink(url) {
   const tab = await chrome.tabs.create({ url, active: false });
   try {
@@ -349,8 +457,13 @@ async function loop() {
 
       try {
         const result = await dispatch(command);
+        // Some commands report the wall in their RESULT rather than by throwing —
+        // the offer browse keeps the pages it managed to read and sets `verified`.
+        // Same wall, same response.
+        if (result?.verified) await recycleWorkTabs("Shopee ขอยืนยันตัวตน");
         await bridge.sendResult(command.id, result);
       } catch (err) {
+        if (isShopeeWall(err?.message)) await recycleWorkTabs(err.message);
         await bridge.sendError(command.id, err);
       }
     }
@@ -364,15 +477,110 @@ function sleep(ms) {
 }
 
 // ------------------------------------------------------------------ lifecycle
+
+/**
+ * Open both Shopee tabs and leave them open, rather than opening one the first
+ * time a command happens to need it.
+ *
+ * Every Shopee call has to run inside a tab on the right origin — www for search,
+ * PDP and reviews; affiliate for commission — because those requests only carry
+ * the session cookie when they come from the page itself. Opening the tabs lazily
+ * meant the first call of a run paid for a page load, and a burst of
+ * open-work-close is a stranger traffic pattern than a tab that is simply there.
+ *
+ * Both open in the BACKGROUND. They are plumbing, not somewhere the operator is
+ * meant to look, and pulling focus to Shopee mid-task is its own annoyance.
+ */
+/** Does this failure mean Shopee put a wall up, rather than something being broken? */
+function isShopeeWall(message) {
+  return /verify|captcha|ยืนยันตัวตน|903099|HTTP 403/i.test(String(message || ""));
+}
+
+/**
+ * Throw both work tabs away and open fresh ones.
+ *
+ * A tab that has met the verify page is not a tab that will work again: it is
+ * sitting on a challenge document, its content scripts are gone with the old
+ * page, and every later request from it meets the same wall. ref4/shopee-finder
+ * reaches the same conclusion from the other direction — its reopenOfferTab()
+ * replaces the tab outright rather than trying to navigate it back.
+ *
+ * BOTH are recycled even though only one hit the wall: they share the session, so
+ * a challenge served to one is a challenge the other is about to meet.
+ */
+let recyclingTabs = false;
+
+async function recycleWorkTabs(why = "") {
+  if (recyclingTabs) return;
+  recyclingTabs = true;
+  try {
+    const stale = await chrome.tabs.query({ url: SHOPEE_ANY_PATTERNS });
+    await bridge.sendLog(
+      `Shopee: ปิดแท็บทิ้งแล้วเปิดใหม่ ${stale.length} แท็บ${why ? ` — ${why.slice(0, 90)}` : ""}`,
+      "warn",
+    ).catch(() => {});
+    for (const tab of stale) {
+      await chrome.tabs.remove(tab.id).catch(() => { /* already gone */ });
+    }
+    // Fresh tabs, fresh content scripts. Not gated on the bridge being connected:
+    // this only ever runs as a reaction to a command the bridge just sent.
+    await openWorkTabsOnce();
+  } finally {
+    recyclingTabs = false;
+  }
+}
+
+let openingTabs = false;
+
+async function openWorkTabs({ onlyWhenConnected = false } = {}) {
+  // The keepalive fires every 30s and ensureTab waits up to 45s for a load, so
+  // ticks would otherwise stack up and open the same tab several times over.
+  if (openingTabs) return;
+  // Reopening is for keeping the app's plumbing up while it is RUNNING. Summoning
+  // Shopee tabs back on a machine where GenClip Studio is closed would be the
+  // extension fighting the person using the browser.
+  if (onlyWhenConnected && !bridge.baseUrl()) return;
+
+  openingTabs = true;
+  try {
+    await openWorkTabsOnce();
+  } finally {
+    openingTabs = false;
+  }
+}
+
+async function openWorkTabsOnce() {
+  for (const [patterns, url, what] of [
+    [SHOPEE_PATTERNS, SHOPEE_URL, "shopee.co.th"],
+    [AFFILIATE_PATTERNS, AFFILIATE_URL, "affiliate.shopee.co.th"],
+  ]) {
+    try {
+      await ensureTab(patterns, url);
+    } catch (err) {
+      // Never fatal: whichever command needs the tab reopens it, so a failure
+      // here costs one page load later rather than the run.
+      await bridge.sendLog(`เปิดแท็บ ${what} ตอนเริ่มไม่สำเร็จ: ${err.message}`, "warn").catch(() => {});
+    }
+  }
+}
+
 chrome.runtime.onInstalled.addListener(() => {
   chrome.alarms.create("genclip-keepalive", { periodInMinutes: KEEPALIVE_MINUTES });
+  openWorkTabs();
   loop();
 });
 chrome.runtime.onStartup.addListener(() => {
   chrome.alarms.create("genclip-keepalive", { periodInMinutes: KEEPALIVE_MINUTES });
+  openWorkTabs();
   loop();
 });
-chrome.alarms.onAlarm.addListener(() => { loop(); });
+chrome.alarms.onAlarm.addListener(() => {
+  // MV3 tears the service worker down when idle and this alarm is what revives
+  // it, which makes it the only reliable moment to notice that one of the work
+  // tabs was closed and put it back — but only while the app is actually running.
+  openWorkTabs({ onlyWhenConnected: true });
+  loop();
+});
 
 // Report tab availability whenever the operator opens/closes a provider tab, so the
 // web UI's status chips stay honest without polling.

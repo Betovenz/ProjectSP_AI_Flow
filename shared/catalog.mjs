@@ -1,4 +1,4 @@
-// GenClip catalog — providers, models, and the 6 "รายละเอียดคลิป" direction lists.
+﻿// GenClip catalog — providers, models, and the 6 "รายละเอียดคลิป" direction lists.
 //
 // ONE source of truth: this file is an ES module imported by BOTH the bridge
 // (node, server/*.mjs) and the web UI (<script type="module">, served at
@@ -9,10 +9,10 @@
 //   * abra_r2v_{4,6,8,10}s          Omni Flash        (ref1 create-project-client.tsx OMNI_FLASH_VARIANTS)
 //   * veo_3_1_r2v_lite_low_priority Veo 3.1 Lite ฟรี  (ref1 flow-direct-adapter.py VEO_R2V_LOW_PRIORITY_MODEL, cost 0)
 //   * veo_3_1_r2v_lite              Veo 3.1 Lite      (ref1 flow-direct-adapter.py VEO_R2V_MODEL)
-//   * veo_3_1_i2v_lite / _low_priority / _s_fast_portrait_ultra  (ref2 app.js FLOW_VID_*)
-//   * NARWHAL / GEM_PIX_2 / IMAGEN_3_5   Flow image models (ref2 app.js FLOW_IMAGE_MODELS)
+//   * veo_3_1_i2v_lite / _low_priority / _s_fast_portrait_ultra  (ref6 app.js FLOW_VID_*)
+//   * NARWHAL / GEM_PIX_2 / IMAGEN_3_5   Flow image models (ref6 app.js FLOW_IMAGE_MODELS)
 //
-// Default family is I2V (image, then video from that image) — matches ref2's own
+// Default family is I2V (image, then video from that image) — matches ref6's own
 // PRIMARY "Clip 8s" mode exactly ("สร้างภาพก่อน แล้วต่อเป็นวิดีโอทันที", per its own
 // note string). R2V (Omni Flash + Veo Lite, batchAsyncGenerateVideoReferenceImages —
 // product photos straight in as referenceImages, no image step) stays selectable as
@@ -62,7 +62,7 @@ export const FLOW_VIDEO_MODELS = [
     note: "0 เครดิต — คิวช้ากว่า และมีเฉพาะบัญชี Ultra x20",
   },
   {
-    // Default: matches ref2's own primary "Clip 8s" mode exactly — image first
+    // Default: matches ref6's own primary "Clip 8s" mode exactly — image first
     // (generateImage), then video FROM that image (startVideoFromImage), not
     // reference-to-video. Kept as veo_3_1_i2v_lite (not the free _low_priority
     // variant) so the default works on every account tier, not just Ultra x20.
@@ -113,7 +113,7 @@ export function videoModel(id) {
 }
 
 // Models offered for an account tier. Unknown/absent tier is treated optimistically as
-// x20 (ref2 does the same) so a slow account probe never hides the free option.
+// x20 (ref6 does the same) so a slow account probe never hides the free option.
 export function videoModelsForTier(tier = "x20") {
   const t = ["x20", "x5", "below"].includes(tier) ? tier : "x20";
   return FLOW_VIDEO_MODELS.filter((m) => m.tiers.includes(t));
@@ -135,7 +135,7 @@ export const ASPECTS_IMAGE = [
 ];
 
 // --------------------------------------------- รายละเอียดคลิป (creative direction)
-// Ported from ref2 triple_bot_app/webui/style-options.js — the (id, ชื่อไทย) pairs are
+// Ported from ref6 triple_bot_app/webui/style-options.js — the (id, ชื่อไทย) pairs are
 // kept verbatim so prompts built here match the ones already proven in production.
 export const STYLE_OPTIONS = {
   videoStyle: [
@@ -280,7 +280,7 @@ export const DIRECTION_FIELDS = [
 // A blank pick means "unconstrained — let the model decide".
 export const DIR_BLANK = ["", "AI เลือกให้"];
 // Free-text override: the operator picks "กำหนดเอง" and the value is stored as
-// `custom:<text>` (mirrors ref2 style_options.CUSTOM_PREFIX).
+// `custom:<text>` (mirrors ref6 style_options.CUSTOM_PREFIX).
 export const CUSTOM_PREFIX = "custom:";
 export const MAX_CUSTOM_DIRECTION_LEN = 300;
 

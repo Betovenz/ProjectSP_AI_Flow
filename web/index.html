@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>GenClip Studio</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%231668e3'/><rect x='7' y='10' width='12' height='13' rx='2' fill='none' stroke='white' stroke-width='2.2'/><path d='M19 15l7-3v9l-7-3z' fill='none' stroke='white' stroke-width='2.2'/></svg>" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%231668e3'/><rect x='5.9' y='11' width='9.6' height='10' rx='2' fill='none' stroke='white' stroke-width='2.2'/><path d='M19.2 10.6L27.2 16l-8 5.4z' fill='white'/></svg>" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" />
@@ -17,7 +17,7 @@
   <header class="topbar">
     <div class="brand">
       <span class="brand-mark">
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#fff" stroke-width="2"><rect x="3" y="6" width="11" height="12" rx="2"></rect><path d="M14 11l7-3v8l-7-3z"></path></svg>
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#fff" stroke-width="1.7"><rect x="4.4" y="8.2" width="7.3" height="7.6" rx="1.8"></rect><path d="M14.4 7.9L20.4 12l-6 4.1z" fill="#fff" stroke="none"></path></svg>
       </span>
       <strong class="brand-name">genclip<span> studio</span></strong>
     </div>
@@ -29,7 +29,6 @@
 
     <div class="topbar-right">
       <span class="chip"><i class="dot" id="queueDot"></i><span id="queueChip">queue 0/0</span></span>
-      <button type="button" class="btn btn-primary" id="runToggle">เริ่มรันคิว</button>
       <button type="button" class="btn btn-icon" id="settingsBtn" title="ตั้งค่า">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3.2"></circle><path d="M12 3.5v3M12 17.5v3M3.5 12h3M17.5 12h3"></path></svg>
       </button>
@@ -80,17 +79,19 @@
                   <input id="queueSearch" placeholder="กรองคิวงาน" autocomplete="off" />
                 </label>
                 <div id="queueFilters" style="display:flex;gap:8px"></div>
-                <div style="margin-left:auto;display:flex;gap:8px">
+                <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
                   <button type="button" class="btn" id="retryFailed">Retry ที่ล้มเหลว</button>
                   <button type="button" class="btn" id="clearFinished">ล้างงานที่จบแล้ว</button>
                   <button type="button" class="btn btn-danger" id="clearQueued">ล้างคิว</button>
-                  <button type="button" class="btn btn-danger" id="stopAll">หยุดทั้งหมด</button>
+                  <button type="button" class="btn btn-primary" id="runToggle">เริ่ม</button>
+                  <button type="button" class="btn btn-primary" id="autoRun">เริ่มอัตโนมัติ</button>
                 </div>
               </div>
               <div class="qrow qhead">
                 <span>#</span><span>PROJECT</span><span>MODEL</span><span>PIPELINE</span><span>STATUS</span><span>ETA</span><span></span>
               </div>
               <div class="scroll qbody" id="queueBody"></div>
+              <div class="pager hidden" id="queuePager"></div>
             </section>
 
             <div class="rail">
@@ -247,11 +248,7 @@
                 <button type="button" data-mode="search">ค้นหาคำ</button>
               </div>
 
-              <label class="intake-box" id="linkBox">
-                <span><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M10 13a4 4 0 0 0 6 .5l3-3a4 4 0 0 0-5.6-5.7l-1.6 1.5"></path><path d="M14 11a4 4 0 0 0-6-.5l-3 3A4 4 0 0 0 10.6 19l1.6-1.5"></path></svg></span>
-                <input id="productUrl" class="mono" placeholder="วางลิงค์สินค้า Shopee (รับลิงก์ย่อ s.shopee.co.th ได้)" autocomplete="off" />
-              </label>
-              <textarea id="productUrls" class="intake-multi hidden" rows="3" placeholder="วางหลายลิงค์ บรรทัดละ 1 ลิงก์"></textarea>
+              <textarea id="productUrls" class="intake-multi" rows="3" placeholder="วางลิงค์สินค้า Shopee บรรทัดละ 1 ลิงก์ (รับลิงก์ย่อ s.shopee.co.th ได้) — สูงสุด 3000 ลิงก์ต่อรอบ"></textarea>
 
               <label class="intake-box hidden" id="searchBox">
                 <span><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="6.5"></circle><path d="M16 16l4.5 4.5"></path></svg></span>
@@ -259,7 +256,6 @@
               </label>
 
               <button type="button" class="btn btn-primary intake-go" id="intakeGo">ดึงข้อมูลสินค้า</button>
-              <button type="button" class="btn intake-alt" id="intakeAlt">วางหลายลิงค์</button>
             </div>
 
             <div class="product-body">
@@ -270,10 +266,14 @@
                     <button type="button" class="btn btn-sm" id="productSelectAll">เลือกทั้งหมด</button>
                     <button type="button" class="btn btn-sm btn-danger" id="productDelete" disabled>ลบที่เลือก</button>
                     <button type="button" class="btn btn-sm btn-danger" id="productClear">ล้างทั้งหมด</button>
+                    <button type="button" class="btn btn-sm" id="productCommission" disabled>ดึงค่าคอม</button>
+                    <button type="button" class="btn btn-sm btn-ok hidden" id="productHaltResume">ดึงข้อมูลต่อ</button>
+                    <button type="button" class="btn btn-sm" id="productToClips">ส่งไปดึงคลิปรีวิว</button>
                     <button type="button" class="btn btn-sm btn-accent" id="productToQueue">ส่งเข้าคิวเจน</button>
                   </div>
                 </div>
                 <div class="scroll" id="productList"></div>
+                <div class="pager hidden" id="productPager"></div>
               </section>
 
               <section class="col">
@@ -310,20 +310,11 @@
 
                   <div class="hr"></div>
 
-                  <div class="match-count">
-                    <span>ตรงเงื่อนไข</span>
-                    <span><b id="matchHit">0</b><em id="matchTotal"> / 0</em></span>
-                  </div>
                   <button type="button" class="btn btn-sm" id="filtersReset">ล้างเงื่อนไขทั้งหมด</button>
 
                   <div class="hr"></div>
-
-                  <label class="check-row">
-                    <input type="checkbox" id="withCommission" />
-                    <span>ดึงค่าคอมฯ ตอนค้นหา</span>
-                  </label>
                   <label class="field">
-                    <small>จำนวนผลลัพธ์</small>
+                    <small>จำนวนการ์ดที่ต้องการ</small>
                     <select id="searchLimit">
                       <option value="30">30</option>
                       <option value="60" selected>60</option>
@@ -336,12 +327,399 @@
             </div>
           </div>
         </section>
-        <section class="page" data-page="merge">
-          <div class="placeholder"><div>
-            <h3>Merge Clip อัตโนมัติ</h3>
-            <p>ยังไม่ได้ทำในรอบนี้ — ตอนนี้การต่อฉากเป็นวิดีโอเดียวทำอัตโนมัติท้ายงานผ่าน Flow (<span class="mono">runVideoFxConcatenation</span>) ไม่ใช่ ffmpeg</p>
-          </div></div>
+        <!-- ───────────────────────── 4. Merge Clip ──────────────────────── -->
+        <!-- ───────────────────────── ดึงคลิปรีวิว ───────────────────────── -->
+        <section class="page" data-page="clips">
+          <div class="clips-page">
+
+            <!-- control deck: keywords + conditions. Collapses once a run starts,
+                 because after autosearch the queue is what matters. -->
+            <div class="deck" id="clipDeck">
+              <div class="deck-head">
+                <h2>ค้นหาอัตโนมัติ</h2>
+                <span class="mono deck-stat" id="clipSearchStat"></span>
+                <div class="actions">
+                  <select id="clipPreset" title="ชุดเงื่อนไขที่บันทึกไว้"></select>
+                  <button type="button" class="btn btn-sm" id="clipPresetSave">บันทึกชุด</button>
+                  <button type="button" class="btn btn-sm" id="clipPresetDelete" disabled>ลบชุด</button>
+                  <button type="button" class="btn btn-sm" id="clipDeckToggle">ยุบแผง ▲</button>
+                  <button type="button" class="btn btn-sm btn-ok hidden" id="deckHaltResume">ดึงข้อมูลต่อ</button>
+                  <button type="button" class="btn btn-sm btn-primary" id="clipAutosearch">autosearch</button>
+                </div>
+              </div>
+
+              <div class="deck-body" id="clipDeckBody">
+                <div class="field">
+                  <!-- The switch changes what this box MEANS, so it sits on the
+                       label rather than off with the other checkboxes. -->
+                  <div class="field-head">
+                    <small id="clipKeywordLabel">คำค้น — บรรทัดละ 1 คำ</small>
+                    <button type="button" class="switch" id="clipAiSwitch" role="switch" aria-checked="false"
+                            title="ให้ AI คิดคำค้นให้เรื่อย ๆ ครั้งละ 20 คำ">
+                      <span class="switch-track"><span class="switch-knob"></span></span>
+                      <span>AI คิดคำค้นให้</span>
+                    </button>
+                  </div>
+                  <textarea id="clipKeywords" rows="5" class="mono" placeholder="เซรั่มวิตซี&#10;ครีมกันแดด&#10;หูฟังบลูทูธ"></textarea>
+                  <span class="hint" id="clipKeywordHint"></span>
+
+                  <!-- Only shown with the switch on: what the AI has produced so
+                       far, so the operator can see what it is actually searching
+                       instead of watching a spinner. -->
+                  <div class="aikw hidden" id="clipAiPanel">
+                    <div class="aikw-head">
+                      <span class="mono" id="clipAiStat"></span>
+                      <span class="actions">
+                        <button type="button" class="btn btn-sm" id="clipAiOnce">คิดเพิ่ม 20 คำ</button>
+                        <button type="button" class="btn btn-sm btn-danger" id="clipAiClear">ล้างคำที่คิดแล้ว</button>
+                      </span>
+                    </div>
+                    <div class="aikw-chips" id="clipAiChips"></div>
+                    <p class="note hidden" id="clipAiNote"></p>
+                  </div>
+                </div>
+
+                <div>
+                  <div class="grid-4">
+                    <label class="field"><small>ค่าคอมขั้นต่ำ %</small><input type="number" id="fMinComm" min="0" max="100" step="0.5" class="mono" /></label>
+                    <label class="field"><small>ขาย/เดือน ขั้นต่ำ</small><input type="number" id="fMinSold" min="0" step="10" class="mono" /></label>
+                    <label class="field"><small>ราคาต่ำสุด ฿</small><input type="number" id="fMinPrice" min="0" step="10" class="mono" /></label>
+                    <label class="field"><small>ราคาสูงสุด ฿</small><input type="number" id="cMaxPrice" min="0" step="10" class="mono" /></label>
+                    <label class="field"><small>เรตติ้งขั้นต่ำ</small><input type="number" id="cMinRating" min="0" max="5" step="0.1" class="mono" /></label>
+                    <label class="field"><small>คลิป/สินค้า (1–20)</small><input type="number" id="fVideoCount" min="1" max="20" step="1" class="mono" /></label>
+                    <label class="field">
+                      <small>หน่วงระหว่างสินค้า (วิ)</small>
+                      <span style="display:flex;align-items:center;gap:6px">
+                        <input type="number" id="fDelayMin" min="0" max="60" step="0.1" class="mono" style="min-width:0" />
+                        <span class="dash-sep">–</span>
+                        <input type="number" id="fDelayMax" min="0" max="60" step="0.1" class="mono" style="min-width:0" />
+                      </span>
+                    </label>
+                  </div>
+                  <div class="deck-checks">
+                    <label class="check-row"><input type="checkbox" id="fExtraComm" /><span>เฉพาะค่าคอมพิเศษ</span></label>
+                    <label class="check-row"><input type="checkbox" id="fMall" /><span>เฉพาะ Mall</span></label>
+                    <label class="check-row"><input type="checkbox" id="fFreeSample" /><span>มีของฟรี</span></label>
+                    <label class="check-row"><input type="checkbox" id="fSkipSeen" /><span>ข้ามสินค้าที่เคยดึงแล้ว</span></label>
+                    <label class="check-row"><input type="checkbox" id="fDropNoClip" /><span>ตัดสินค้าที่ไม่มีคลิปออกเอง</span></label>
+                    <button type="button" class="btn btn-sm" id="clipSeenClear">ล้างรายการที่เคยดึง (<span id="clipSeenCount">0</span>)</button>
+                  </div>
+                  <p class="note" id="clipDeckNote"></p>
+                </div>
+              </div>
+            </div>
+
+            <!-- captcha wall: the queue halts and stays halted until this is cleared -->
+            <div class="halt hidden" id="clipHalt">
+              <span class="halt-mark">⚠</span>
+              <div style="min-width:0">
+                <strong>คิวหยุดแล้ว — Shopee ขอให้ยืนยันตัวตน</strong>
+                <p id="clipHaltWhy"></p>
+              </div>
+              <div class="actions">
+                <button type="button" class="btn btn-sm" id="clipHaltOpen">เปิดแท็บยืนยัน</button>
+                <button type="button" class="btn btn-sm btn-primary" id="clipHaltResume">ยืนยันแล้ว ทำต่อ</button>
+              </div>
+            </div>
+
+            <div class="dash">
+              <section class="col">
+                <div class="col-head">
+                  <h2 id="clipQueueHead">คิวดึงคลิป · 0 สินค้า</h2>
+                  <span class="mono deck-stat" id="clipFoot"></span>
+                  <span class="mono deck-stat" id="clipEta"></span>
+                  <div class="actions">
+                    <button type="button" class="btn btn-sm" id="clipRetry">ลองใหม่ที่พลาด</button>
+                    <button type="button" class="btn btn-sm btn-danger" id="clipQueueClear">ล้างคิว</button>
+                    <button type="button" class="btn btn-sm btn-ok hidden" id="clipHaltResume2">ดึงข้อมูลต่อ</button>
+                    <button type="button" class="btn btn-sm btn-primary" id="clipRun">เริ่ม</button>
+                    <button type="button" class="btn btn-sm btn-primary" id="clipAutoStart">เริ่มอัตโนมัติ</button>
+                  </div>
+                </div>
+
+                <div class="qrow crow mhead">
+                  <span></span><span>สินค้า</span><span>ค่าคอม / ขาย</span><span>คลิป</span><span>สถานะ</span><span>แคปชั่น</span>
+                </div>
+                <div class="scroll" id="clipQueueBody"></div>
+                <div class="pager hidden" id="clipPager"></div>
+
+              </section>
+
+              <div class="rail">
+                <section class="col">
+                  <div class="col-head">
+                    <h2 id="clipLogHead">log js</h2>
+                    <div class="actions">
+                      <button type="button" class="btn btn-sm" id="clipRecaption" disabled>เขียนแคปชั่นใหม่</button>
+                      <button type="button" class="btn btn-sm" id="clipCopy" disabled>คัดลอก</button>
+                    </div>
+                  </div>
+                  <div class="scroll logjs" id="clipLogJs"></div>
+                </section>
+              </div>
+            </div>
+          </div>
         </section>
+
+        <section class="page" data-page="merge">
+          <div class="dash">
+            <section class="col">
+              <div class="col-head">
+                <h2 id="mergeListHead">สินค้าที่พร้อม merge · 0 รายการ</h2>
+                <div class="actions">
+                  <button type="button" class="btn btn-sm" id="mergeSelectAll">เลือกทั้งหมด</button>
+                </div>
+              </div>
+
+              <!-- fx chip strip (layout B): always visible, one click per effect -->
+              <div class="fxdeck" id="fxDeck">
+                <div class="fxdeck-head">
+                  <label class="check-row"><input type="checkbox" id="mFancyFx" /><span><b>เอฟเฟกต์</b></span></label>
+                  <span class="mono fxdeck-stat" id="fxCount"></span>
+                  <span class="actions">
+                    <label class="check-row" id="voiceWrap"><input type="checkbox" id="mVoiceover" /><span>เสียงพากย์ AI</span></label>
+                    <button type="button" class="btn btn-sm" id="fxAll">เปิดหมด</button>
+                    <button type="button" class="btn btn-sm" id="fxNone">ปิดหมด</button>
+                    <button type="button" class="btn btn-sm" id="fxDeckToggle">ยุบ ▲</button>
+                  </span>
+                </div>
+                <div class="fxdeck-body" id="fxDeckBody">
+                  <div class="chipwrap" id="fxList"></div>
+                  <p class="note hidden" id="fxNote"></p>
+                  <p class="note hidden" id="mVoiceNote"></p>
+                  <div class="fxtest">
+                    <button type="button" class="btn btn-sm" id="fxTest">🧪 ทดสอบสร้างคลิป</button>
+                    <span class="mono fxtest-stat" id="fxTestStat"></span>
+                    <button type="button" class="btn btn-sm hidden" id="fxTestOpen">เปิดไฟล์</button>
+                  </div>
+                </div>
+              </div>
+              <div class="qrow pcrow mhead">
+                <span></span><span></span><span>สินค้า</span><span>คลิป</span><span>สถานะ</span><span></span>
+              </div>
+              <div class="scroll" id="mergeBody"></div>
+              <div class="pager hidden" id="mergePager"></div>
+              <div class="merge-foot">
+                <span class="mono" id="mergeSummary">รวม 00:00 · ประมาณ 0 วิดีโอผลลัพธ์</span>
+                <!-- The footer spreads its children apart, so the two start
+                     buttons share one box — they are one decision with two
+                     answers, not two unrelated controls at opposite ends. -->
+                <span class="foot-actions">
+                  <button type="button" class="btn btn-primary" id="mergeStart">เริ่ม</button>
+                  <button type="button" class="btn btn-primary" id="mergeAutoStart">เริ่มอัตโนมัติ</button>
+                </span>
+              </div>
+            </section>
+
+            <div class="rail">
+              <section class="col">
+                <div class="col-head"><h2>กฎการ merge</h2>
+                  <button type="button" class="btn btn-sm" id="ffmpegCheck" title="ตรวจว่า ffmpeg ใช้งานได้ — ไม่เรนเดอร์อะไร">ตรวจ ffmpeg</button>
+                </div>
+                <div class="scroll" style="padding:12px 0;display:flex;flex-direction:column;gap:12px">
+                  <!-- Collapsible: six passing steps are reassurance you read once,
+                       then they are just six rows in the way of the settings. -->
+                  <div class="field foldable hidden" id="ffmpegCheckResult">
+                    <button type="button" class="fold-head" id="ffmpegFold">
+                      <svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2.6"><path d="M6 9l6 6 6-6"></path></svg>
+                      <small>ผลตรวจ ffmpeg</small>
+                      <span class="mono fold-sum" id="ffmpegFoldSum"></span>
+                    </button>
+                    <div id="ffmpegCheckSteps"></div>
+                  </div>
+
+                  <!-- Operator-supplied PNG frames. The app cannot invent shop
+                       branding, so these are files they choose. -->
+                  <label class="field">
+                    <small>กรอบวิดีโอ (ใช้ไฟล์ของคุณเอง)</small>
+                    <select id="ovMode">
+                      <option value="none">ไม่มี</option>
+                      <option value="manual">ใส่กรอบ (เลือกไฟล์เอง)</option>
+                      <option value="auto">อัตโนมัติ (สุ่มจากโฟลเดอร์)</option>
+                    </select>
+                  </label>
+                  <div id="ovSlots" class="ov-slots"></div>
+                  <input type="file" id="ovFile" accept="image/png,image/webp,image/jpeg" class="hidden" />
+                  <p class="note" id="ovNote"></p>
+
+                  <div class="hr"></div>
+
+                  <div class="grid-2">
+                    <!-- A ceiling, not a target. Free text because "1:30" is how
+                         people say a minute and a half and "45" is how they say
+                         forty-five seconds — both are accepted. -->
+                    <label class="field">
+                      <small>ความยาวสูงสุด</small>
+                      <input id="mMaxLen" class="mono" placeholder="45 หรือ 1:30" autocomplete="off" />
+                    </label>
+                    <label class="field">
+                      <small>เพลงประกอบ</small>
+                      <select id="mMusic">
+                        <option value="system">เสียงจากระบบ</option>
+                        <option value="none">เงียบ</option>
+                        <option value="folder">เสียงจากคลัง (เลือกเอง)</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <small>Export</small>
+                      <select id="mExport">
+                        <option value="1080x1920@30">1080×1920 30fps</option>
+                        <option value="1080x1920@60">1080×1920 60fps</option>
+                        <option value="720x1280@30">720×1280 30fps</option>
+                      </select>
+                    </label>
+                  </div>
+                  <span class="hint" id="mMaxLenHint"></span>
+                  <div id="mMusicSlot" class="ov-slots hidden"></div>
+
+                  <div class="hr"></div>
+
+                  <label class="check-row"><input type="checkbox" id="mShuffle" /><span>สลับลำดับคลิปแบบสุ่ม</span></label>
+                  <label class="check-row"><input type="checkbox" id="mDeleteSource" /><span>ลบคลิปต้นทางหลัง merge</span></label>
+
+                  <p class="note" id="mergeNote"></p>
+                </div>
+              </section>
+
+              <section class="col">
+                <div class="col-head">
+                  <h2>log หน้านี้</h2>
+                  <div class="actions">
+                    <button type="button" class="btn btn-sm btn-danger" id="mergeLogClear" title="ล้าง log ทั้งหมด">ล้าง</button>
+                    <button type="button" class="btn btn-sm" id="mergeLogExpand" title="ขยายเต็มจอ">⤢</button>
+                    <small class="mono" style="font-size:11px;color:var(--text-faint-2)">live</small>
+                  </div>
+                </div>
+                <div class="logbox" id="mergeLogBox"></div>
+              </section>
+            </div>
+          </div>
+        </section>
+        <!-- ───────────────────────── 8. ตั้งค่า ──────────────────────────── -->
+        <section class="page" data-page="settings">
+          <div class="dash">
+            <section class="col">
+              <div class="col-head">
+                <h2>AI ที่ระบบเรียกใช้</h2>
+                <div class="actions">
+                  <button type="button" class="btn btn-sm" id="aiTestAll">ทดสอบที่ใส่ไว้</button>
+                  <button type="button" class="btn btn-sm btn-primary" id="aiSave">บันทึก</button>
+                </div>
+              </div>
+              <div class="scroll" style="padding:14px 0;display:flex;flex-direction:column;gap:14px">
+
+                <!-- Layout A: organised by JOB, not by vendor. The question an
+                     operator actually has is "what do I need a key for", and the
+                     old provider-first list never answered it — four key boxes in
+                     a row say nothing about which feature goes dark without one. -->
+                <div class="jobcard">
+                  <div class="jobcard-top">
+                    <i class="dot" id="aiTextDot"></i>
+                    <strong>งานข้อความ</strong>
+                  </div>
+                  <p class="jobcard-uses">ใช้กับ <b>แคปชั่น + แฮชแท็ก</b> · <b>คิดคำค้น (AI keyword)</b> · <b>บทพูดสำหรับพากย์</b></p>
+                  <div class="grid-3">
+                    <label class="field">
+                      <small>ผู้ให้บริการ</small>
+                      <select id="aiProvider"></select>
+                    </label>
+                    <label class="field">
+                      <small>โมเดล (เว้นว่าง = ค่าเริ่มต้น)</small>
+                      <input id="aiCaptionModel" class="mono" placeholder="เช่น gpt-4o-mini" autocomplete="off" />
+                    </label>
+                    <label class="field">
+                      <small id="aiTextKeyLabel">API key</small>
+                      <span class="keyrow">
+                        <input type="password" id="aiTextKey" class="mono" autocomplete="off" />
+                        <button type="button" class="btn btn-sm" data-eye="aiTextKey" title="แสดง/ซ่อน">👁</button>
+                        <button type="button" class="btn btn-sm" id="aiTextTest">ทดสอบ</button>
+                      </span>
+                      <span class="hint" id="aiTextKeyStatus"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="jobcard">
+                  <div class="jobcard-top">
+                    <i class="dot" id="aiVoiceDot"></i>
+                    <strong>งานเสียง</strong>
+                    <button type="button" class="btn btn-sm" id="ttsPreview">ฟังตัวอย่าง</button>
+                  </div>
+                  <p class="jobcard-uses">ใช้กับ <b>เสียงพากย์</b> อย่างเดียว — <b>OpenAI ทำไม่ได้</b> เลือกได้เฉพาะ Gemini กับ OpenRouter</p>
+                  <div class="grid-3">
+                    <label class="field">
+                      <small>ผู้ให้บริการ</small>
+                      <select id="ttsProvider"></select>
+                    </label>
+                    <label class="field">
+                      <small>เสียง</small>
+                      <select id="ttsVoice"></select>
+                    </label>
+                    <label class="field">
+                      <small id="aiVoiceKeyLabel">API key</small>
+                      <span class="keyrow">
+                        <input type="password" id="aiVoiceKey" class="mono" autocomplete="off" />
+                        <button type="button" class="btn btn-sm" data-eye="aiVoiceKey" title="แสดง/ซ่อน">👁</button>
+                        <button type="button" class="btn btn-sm" id="aiVoiceTest">ทดสอบ</button>
+                      </span>
+                      <span class="hint" id="aiVoiceKeyStatus"></span>
+                    </label>
+                  </div>
+                  <label class="field" style="max-width:320px">
+                    <small>โมเดล TTS (เว้นว่าง = ค่าเริ่มต้น)</small>
+                    <input id="ttsModel" class="mono" autocomplete="off" />
+                  </label>
+                  <span class="hint" id="ttsNote"></span>
+                  <audio id="ttsAudio" controls class="hidden" style="width:100%;height:34px"></audio>
+                </div>
+
+                <!-- Keys for providers neither job is pointed at. Folded, because
+                     a key nothing currently calls is a thing you keep, not a thing
+                     you read. -->
+                <div class="field foldable" id="aiMoreBox">
+                  <button type="button" class="fold-head" id="aiMoreFold">
+                    <svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2.6"><path d="M6 9l6 6 6-6"></path></svg>
+                    <small>เก็บ key เจ้าอื่นไว้ด้วย</small>
+                    <span class="mono fold-sum" id="aiMoreSum"></span>
+                  </button>
+                  <div id="aiKeys" style="display:flex;flex-direction:column;gap:12px;padding-top:10px"></div>
+                </div>
+
+                <p class="note" id="aiNote"></p>
+              </div>
+            </section>
+
+            <div class="rail">
+              <section class="col">
+                <div class="col-head"><h2>สถานะระบบ</h2>
+                  <button type="button" class="btn btn-sm" id="sysRecheck">ตรวจใหม่</button>
+                </div>
+                <div class="scroll" style="padding:12px 0;display:flex;flex-direction:column;gap:12px">
+                  <div class="field">
+                    <small>ffmpeg</small>
+                    <div id="sysFfmpeg"></div>
+                  </div>
+                  <div class="hr"></div>
+                  <div class="field">
+                    <small>Google Flow</small>
+                    <div id="sysFlow"></div>
+                  </div>
+                  <div class="hr"></div>
+                  <div class="field">
+                    <small>วิดีโอและรูปที่เจนแล้ว</small>
+                    <div class="preview-box" id="sysMediaDir">—</div>
+                  </div>
+                  <div class="field">
+                    <small>ฐานข้อมูลแอป</small>
+                    <div class="preview-box" id="sysDataDir">—</div>
+                  </div>
+                  <p class="note">API key เก็บเป็นข้อความธรรมดาในไฟล์ฐานข้อมูล ใครเปิดไฟล์นี้ได้ก็อ่านได้ — แอปนี้เป็น local ผู้ใช้เดียวจึงไม่ได้เข้ารหัส (การเข้ารหัสโดยเก็บกุญแจไว้ข้าง ๆ กันอะไรไม่ได้จริง)</p>
+                </div>
+              </section>
+            </div>
+          </div>
+        </section>
+
         <section class="page" data-page="post">
           <div class="placeholder"><div>
             <h3>Post Video</h3>
@@ -408,6 +786,85 @@
       <button type="button" class="btn btn-sm" id="videoClose">✕</button>
     </div>
     <video id="videoPlayer" controls playsinline></video>
+  </div>
+</div>
+
+<!-- ask for one line of text.
+     Electron does not implement window.prompt() at all — it is the one dialog
+     Chromium leaves to the embedder, and calling it in the app window throws
+     "prompt() is not supported", which is what every rename and every "save this
+     set" button used to hit. alert() and confirm() do work, so only this one
+     needed replacing. -->
+<div class="backdrop" id="askBackdrop" hidden>
+  <form class="modal modal-ask" id="askForm">
+    <div class="modal-head">
+      <strong id="askTitle">ตั้งชื่อ</strong>
+      <button type="button" class="btn btn-sm" id="askCancel">✕</button>
+    </div>
+    <div class="modal-body">
+      <input id="askInput" autocomplete="off" />
+      <span class="hint" id="askHint"></span>
+    </div>
+    <div class="modal-foot">
+      <span></span>
+      <span style="display:flex;gap:7px">
+        <button type="button" class="btn" id="askCancel2">ยกเลิก</button>
+        <button type="submit" class="btn btn-primary" id="askOk">ตกลง</button>
+      </span>
+    </div>
+  </form>
+</div>
+
+<!-- confirm. Replaces window.confirm(), which shows a Windows dialog titled
+     "genclip" with OK/Cancel buttons — no way to say what the buttons do, and no
+     way to tell "this deletes 62 things" apart from "this just needs a yes". The
+     icon disc carries that difference before the sentence is read. -->
+<div class="backdrop" id="confirmBackdrop" hidden>
+  <div class="modal modal-ask">
+    <div class="confirm-body">
+      <span class="disc" id="confirmIcon">⚠</span>
+      <div style="min-width:0">
+        <h3 id="confirmTitle">ยืนยัน</h3>
+        <p class="confirm-say" id="confirmSay"></p>
+        <p class="note hidden" id="confirmNote"></p>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <span></span>
+      <span style="display:flex;gap:7px">
+        <button type="button" class="btn" id="confirmCancel">ยกเลิก</button>
+        <button type="button" class="btn btn-danger" id="confirmOk">ยืนยัน</button>
+      </span>
+    </div>
+  </div>
+</div>
+
+<!-- Shopee captcha. Layout D: while it is open the app keeps asking Shopee
+     whether the wall is still there, so nobody has to guess whether their
+     verification took. Closing it does NOT resume — the queue stays halted and
+     the ดึงข้อมูลต่อ button waits on the toolbar of every Shopee page. -->
+<div class="backdrop" id="haltBackdrop" hidden>
+  <div class="modal modal-ask">
+    <div class="mhead-halt">
+      <span class="disc d">⚠</span><strong>Shopee ติด Captcha</strong>
+    </div>
+    <div class="modal-body">
+      <p class="confirm-say" id="haltWhere"></p>
+      <div class="probe" id="haltProbe">
+        <span class="spin" id="haltSpin"></span>
+        <span id="haltProbeText">กำลังเช็คว่า Shopee ตอบปกติหรือยัง…</span>
+        <span class="mono stat" id="haltProbeTries"></span>
+      </div>
+      <p class="note" id="haltNote">เช็คทุก 10 วินาที — ยิงคำค้นสั้น ๆ 1 ครั้งเพื่อถามว่ากำแพงยังอยู่ไหม ไม่ได้ดึงข้อมูลจริง</p>
+    </div>
+    <div class="modal-foot">
+      <span></span>
+      <span style="display:flex;gap:7px">
+        <button type="button" class="btn" id="haltClose">ปิดไว้ก่อน</button>
+        <button type="button" class="btn btn-primary" id="haltOpenTab">เปิดแท็บ Shopee</button>
+        <button type="button" class="btn btn-ok" id="haltResume">ดึงข้อมูลต่อ</button>
+      </span>
+    </div>
   </div>
 </div>
 

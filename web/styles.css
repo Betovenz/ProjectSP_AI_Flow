@@ -222,24 +222,47 @@ h1, h2, h3, p { margin: 0; }
   border-right: 1px solid var(--border); background: var(--bg-subtle);
   padding: 12px 10px;
 }
-.nav { display: flex; flex-direction: column; gap: 2px; min-height: 0; overflow-y: auto; }
-.nav button {
-  height: 38px; display: grid; grid-template-columns: 24px minmax(0, 1fr) auto;
-  align-items: center; gap: 11px; padding: 0 10px;
-  border-radius: 7px; border: 0; background: transparent; text-align: left;
+.nav { display: flex; flex-direction: column; gap: 1px; min-height: 0; overflow-y: auto; }
+
+/* ── grouped sidebar ────────────────────────────────────────────────────────
+ * Group headers are a quiet LABEL, not a full-height button: four groups as
+ * chrome-heavy as the pages themselves would cost four rows that navigate
+ * nowhere. Children hang off a connector line instead of a deep indent, so the
+ * grouping reads without eating horizontal room the labels need. */
+.nav-group {
+  display: flex; align-items: center; gap: 7px;
+  padding: 12px 10px 5px; border: 0; background: transparent; width: 100%;
+  font-family: var(--mono); font-size: 9.5px; letter-spacing: .13em;
+  text-transform: uppercase; color: var(--text-faint-2); text-align: left;
 }
-.nav button:hover { background: var(--hover-nav); }
-.nav button.on { background: var(--accent-bg); }
-.nav b { display: grid; place-items: center; color: var(--text-faint); }
-.nav button.on b { color: var(--accent); }
-.nav span {
-  font-size: 13.5px; font-weight: 400; color: var(--text-secondary);
+.nav-group:hover { color: var(--text-muted); }
+.nav-group b { font-weight: 500; flex: 0 0 auto; }
+.nav-group .ln { flex: 1 1 auto; height: 1px; background: var(--border); }
+.nav-group svg { flex: 0 0 auto; transition: transform .12s; }
+.nav-group.shut svg { transform: rotate(-90deg); }
+
+.nav-kids {
+  display: flex; flex-direction: column; gap: 1px;
+  border-left: 1px solid var(--border); margin-left: 16px; padding-left: 6px;
+}
+.nav-kids.shut { display: none; }
+.nav-loose { display: flex; flex-direction: column; gap: 1px; margin-top: 10px; }
+
+.nav-item {
+  height: 34px; display: grid; grid-template-columns: 20px minmax(0, 1fr) auto;
+  align-items: center; gap: 10px; padding: 0 9px;
+  border-radius: 7px; border: 0; background: transparent; text-align: left; width: 100%;
+}
+.nav-item:hover { background: var(--hover-nav); }
+.nav-item.on { background: var(--accent-bg); }
+.nav-item b { display: grid; place-items: center; color: var(--text-faint); }
+.nav-item.on b { color: var(--accent); }
+.nav-item span {
+  font-size: 13px; font-weight: 400; color: var(--text-secondary);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.nav button.on span { color: var(--accent); font-weight: 600; }
-.nav i {
-  font-style: normal; font-size: 11px; color: var(--text-faint-2); font-family: var(--mono);
-}
+.nav-item.on span { color: var(--accent); font-weight: 600; }
+.nav-item i { font-style: normal; font-size: 11px; color: var(--text-faint-2); font-family: var(--mono); }
 
 .sidebar-foot { margin-top: auto; display: flex; flex-direction: column; gap: 9px; padding-top: 12px; }
 .hr { height: 1px; background: var(--border); }
@@ -459,6 +482,19 @@ h1, h2, h3, p { margin: 0; }
 .tag-ERR { color: var(--danger); }
 .tag-ADB { color: var(--purple); }
 .tag-DEV { color: var(--text-faint-2); }
+
+/* ───────────────────────────────────────────────── merge clip */
+/* Same column template for header and rows so they stay aligned — the handoff
+ * spec's widths, with the two flexible columns using the shared --qcol vars so
+ * the 1366px breakpoint compacts this table like it does the queue. */
+.merge-foot {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; height: 56px; padding-top: 12px; border-top: 1px solid var(--border);
+}
+.merge-foot .mono { font-size: 12.5px; color: var(--text-muted); }
+
+
+.grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 
 /* ───────────────────────────────────────────────── ค้นหาสินค้า */
 .product-page { height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 16px; }
@@ -717,3 +753,392 @@ h1, h2, h3, p { margin: 0; }
 }
 .toast[hidden] { display: none; }
 .toast.bad { border-color: #f3c9c9; background: var(--danger-bg); color: var(--danger-text); }
+
+/* ─────────────────────────────────────────── ดึงคลิปรีวิว (layout D)
+ * Control deck on top, queue below it, log js in the rail. The deck is the
+ * page's main function (keywords + conditions), so it gets full width — and a
+ * collapse toggle, because once autosearch has run the queue is what matters and
+ * the deck is just eating rows. */
+.clips-page {
+  height: 100%; display: grid; gap: 12px;
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+.clips-page > .dash { min-height: 0; height: auto; }
+
+.deck {
+  flex: 0 0 auto; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--bg-subtle); padding: 12px 14px;
+}
+.deck-head { display: flex; align-items: center; gap: 10px; }
+.deck-head h2 { font-size: 13px; font-weight: 600; margin: 0; flex: 0 0 auto; }
+.deck-head .actions { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+.deck-head select { height: 28px; font-size: 12px; max-width: 190px; }
+.deck-stat { font-size: 11px; color: var(--text-faint); min-width: 0; }
+
+.deck-body {
+  display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 16px;
+  align-items: start; padding-top: 11px;
+}
+.deck-body textarea { height: 108px; resize: vertical; font-size: 12px; line-height: 1.75; }
+.deck.collapsed .deck-body { display: none; }
+
+.grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; }
+.dash-sep { color: var(--text-faint); font-family: var(--mono); flex: 0 0 auto; }
+.deck-checks {
+  display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; padding-top: 11px;
+}
+.deck-checks .btn { margin-left: auto; }
+
+/* The captcha wall. Deliberately loud and deliberately blocking: the queue is
+ * halted until someone clears it, and quietly retrying is how an account gets
+ * banned (ref4 stops for exactly this reason). */
+.halt {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 12px;
+  border: 1px solid #f0c9a0; background: #fdf4e7; border-radius: 10px; padding: 11px 14px;
+}
+.halt-mark { font-size: 17px; color: var(--warning); flex: 0 0 auto; }
+.halt strong { font-size: 13px; color: var(--warning); display: block; }
+.halt p {
+  margin: 2px 0 0; font-size: 11.5px; color: var(--text-muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.halt .actions { margin-left: auto; display: flex; gap: 6px; flex: 0 0 auto; }
+
+/* Queue rows — same grid language as the Dashboard's, different columns. */
+.crow {
+  grid-template-columns: 44px minmax(var(--qcol-project), 1.6fr) 96px 84px 104px 78px;
+  min-height: 46px;
+}
+.crow.pick-row { cursor: pointer; }
+.crow.pick-row:hover { background: var(--hover); }
+.crow.on { background: var(--accent-bg); }
+.crow .shot { width: 44px; height: 32px; border-radius: 4px; background: var(--skeleton); overflow: hidden; }
+.crow .shot img { width: 100%; height: 100%; object-fit: cover; }
+.crow .who { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.crow .who strong {
+  font-size: 12.5px; font-weight: 500; line-height: 1.35;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.crow .who small {
+  font-size: 10.5px; color: var(--text-faint); font-family: var(--mono);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+.cpill {
+  display: inline-flex; align-items: center; font-size: 10.5px; font-family: var(--mono);
+  padding: 2px 8px; border-radius: 999px; border: 1px solid transparent; white-space: nowrap;
+}
+.cp-queued { background: var(--track); color: var(--text-subtle); }
+.cp-pulling, .cp-captioning { background: var(--accent-bg); color: var(--accent); border-color: var(--accent-border); }
+.cp-done { background: #e9f7ee; color: var(--success); }
+.cp-noclip { background: var(--bg-inset); color: var(--text-faint); border-color: var(--border); }
+.cp-failed { background: var(--danger-bg); color: var(--danger-text); }
+.cp-captcha { background: #fdf4e7; color: var(--warning); }
+
+/* log js panel — a real JSON view of the selected card, since that object IS
+ * what the post step will read. */
+.logjs {
+  font-family: var(--mono); font-size: 11px; line-height: 1.8; color: var(--text-muted);
+  background: var(--bg-inset); border: 1px solid var(--border); border-radius: 8px;
+  padding: 10px 11px; margin-top: 10px; white-space: pre-wrap; word-break: break-word;
+}
+.logjs .jk { color: var(--purple); }
+.logjs .js { color: var(--success); }
+.logjs .jn { color: var(--accent); }
+.logjs .jb { color: var(--warning); }
+
+/* A pill is a grid child here, and inline-flex stretches to fill its track —
+   which reads as a status bar rather than a tag. Shrink it to its label. */
+.crow .cpill { justify-self: start; }
+/* ─────────────────────────────────────────── fx chip strip (Merge Clip)
+ * Layout B: the twelve effects sit ABOVE the clip table as toggle chips rather
+ * than in the rail as a checklist. The rail could not hold them — twelve rows
+ * plus the merge rules plus the job list overflowed it by ~360px, which meant
+ * scrolling a rail to find out what was switched on. As chips they stay visible
+ * while the operator picks clips, which is when the question actually comes up.
+ *
+ * It costs the table about two rows, so the strip collapses to its header once
+ * the effects are set. */
+.fxdeck {
+  flex: 0 0 auto; border: 1px solid var(--border); border-radius: 9px;
+  background: var(--bg-subtle); padding: 9px 11px; margin-bottom: 11px;
+}
+.fxdeck-head { display: flex; align-items: center; gap: 10px; }
+.fxdeck-head .check-row { flex: 0 0 auto; font-size: 12px; }
+.fxdeck-head .check-row b { font-weight: 600; }
+.fxdeck-head .actions { margin-left: auto; display: flex; align-items: center; gap: 7px; }
+.fxdeck-head .actions .check-row { font-size: 11.5px; }
+.fxdeck-stat { font-size: 10.5px; color: var(--text-faint); white-space: nowrap; }
+.fxdeck-body { padding-top: 9px; }
+.fxdeck.collapsed .fxdeck-body { display: none; }
+
+.chipwrap { display: flex; flex-wrap: wrap; gap: 6px; }
+/* A chip is a real button: it IS the control, not a label beside one. */
+.fxchip {
+  display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 11px;
+  border: 1px solid var(--border-strong); border-radius: 999px; background: var(--bg);
+  font-family: var(--ui); font-size: 11.5px; color: var(--text-secondary);
+  white-space: nowrap; cursor: pointer;
+}
+.fxchip:hover { background: var(--hover); }
+.fxchip.on {
+  background: var(--accent-bg); border-color: var(--accent-border);
+  color: var(--accent); font-weight: 600;
+}
+.fxchip:disabled {
+  opacity: .42; cursor: not-allowed; text-decoration: line-through;
+  background: var(--bg); border-color: var(--border);
+}
+.fxchip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* The master switch dims the set without hiding what is configured. */
+.fxdeck.off .chipwrap { opacity: .4; pointer-events: none; }
+
+/* ─────────────────────────────────────────── product cards (Merge Clip)
+ * Layout A: one compact ROW per product, not per clip. A merge is decided per
+ * product — "these six review clips become one video" — so a per-clip list made
+ * the operator do the grouping in their head, and hid how many products were
+ * actually waiting. */
+.pcrow {
+  grid-template-columns: 28px 56px minmax(var(--qcol-project), 1.5fr) 108px 118px 96px;
+  min-height: 52px;
+}
+.pcrow .shot { width: 56px; height: 40px; border-radius: 5px; background: var(--skeleton); overflow: hidden; }
+.pcrow .shot img { width: 100%; height: 100%; object-fit: cover; }
+.pcrow .who { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pcrow .who strong {
+  font-size: 12.5px; font-weight: 500; line-height: 1.35;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.pcrow .who small {
+  font-size: 10.5px; color: var(--text-faint); font-family: var(--mono);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.pcrow .who small.bad { color: var(--danger-text); font-family: var(--ui); }
+.pcrow .stat { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+/* A pill is a grid child; inline-flex would stretch it into a status bar. */
+.pcrow .cpill { justify-self: start; align-self: start; }
+.pcrow .act { justify-self: start; }
+
+/* The rail's log reuses .logbox, but that is sized for the dashboard's column —
+   here it has to fill what is left under the merge rules. */
+.rail .logbox { margin-top: 10px; }
+
+/* fx test strip — a dry run of the current effects on one product's real clips,
+   so the operator sees what an effect does before a batch commits to it. */
+.fxtest {
+  display: flex; align-items: center; gap: 9px;
+  margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border);
+}
+.fxtest-stat { font-size: 11px; color: var(--text-subtle); min-width: 0; }
+.fxtest-stat.bad { color: var(--danger-text); }
+
+/* Overlay frame slots — a thumbnail of the operator's own artwork beside the
+   button that replaces it, because "which file is bottom.png again" is the
+   question a bare filename cannot answer. */
+.ov-slots { display: flex; flex-direction: column; gap: 7px; padding-top: 8px; }
+.ov-slot {
+  display: grid; grid-template-columns: 54px minmax(0, 1fr) auto; gap: 9px;
+  align-items: center;
+}
+.ov-slot .pic {
+  width: 54px; height: 34px; border-radius: 5px; border: 1px solid var(--border);
+  background: var(--skeleton); overflow: hidden; display: grid; place-items: center;
+}
+.ov-slot .pic img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.ov-slot .who { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ov-slot .who b { font-size: 11.5px; font-weight: 500; color: var(--text-secondary); }
+.ov-slot .who small {
+  font-size: 10px; color: var(--text-faint); font-family: var(--mono);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ov-slot .who small.none { color: var(--warning); font-family: var(--ui); }
+
+
+/* ── collapsible block ─────────────────────────────────────────────────────
+   The header is the whole hit area, and the chevron points down only when the
+   body is showing — the same affordance as the sidebar groups. */
+.fold-head {
+  display: flex; align-items: center; gap: 7px; width: 100%;
+  padding: 0; border: 0; background: none; cursor: pointer;
+  color: var(--text-faint); text-align: left; font: inherit;
+}
+.fold-head:hover { color: var(--text); }
+.fold-head small { font-size: 11px; letter-spacing: .3px; text-transform: uppercase; }
+.fold-head svg { flex: 0 0 auto; transform: rotate(-90deg); transition: transform .14s ease; }
+.foldable.open .fold-head svg { transform: none; }
+.fold-sum { margin-left: auto; font-size: 11px; }
+.foldable > .fold-head ~ * { display: none; }
+.foldable.open > .fold-head ~ * { display: block; }
+
+/* ── AI keyword mode ───────────────────────────────────────────────────────
+   A switch rather than a checkbox because it does not set a value, it changes
+   what the box beside it is FOR — manual keyword list, or a theme the AI writes
+   keywords from. That difference deserves to look different from the ordinary
+   filter checkboxes below it. */
+.field-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.field-head > small { font-size: 12px; color: var(--text-subtle); }
+
+.switch {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 3px 4px; border: 0; background: none; cursor: pointer;
+  font: inherit; font-size: 12px; color: var(--text-subtle);
+}
+.switch:hover { color: var(--text); }
+.switch-track {
+  position: relative; flex: 0 0 auto; width: 30px; height: 17px; border-radius: 9px;
+  background: var(--track); transition: background .15s ease;
+}
+.switch-knob {
+  position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%;
+  background: var(--bg); box-shadow: 0 1px 2px rgba(0, 0, 0, .28);
+  transition: transform .15s ease;
+}
+.switch[aria-checked="true"] { color: var(--accent); font-weight: 600; }
+.switch[aria-checked="true"] .switch-track { background: var(--accent); }
+.switch[aria-checked="true"] .switch-knob { transform: translateX(13px); }
+.switch:disabled { opacity: .5; cursor: not-allowed; }
+
+.aikw {
+  display: flex; flex-direction: column; gap: 8px;
+  border: 1px solid var(--accent-border); border-radius: 9px;
+  background: var(--accent-bg-hover); padding: 9px 10px;
+}
+.aikw-head { display: flex; align-items: center; gap: 8px; }
+.aikw-head .mono { font-size: 11px; color: var(--text-muted); }
+.aikw-head .actions { margin-left: auto; display: flex; gap: 6px; }
+/* Capped and scrolled: a long run produces hundreds of words and the deck is not
+   allowed to grow until it pushes the queue off the page. */
+.aikw-chips { display: flex; flex-wrap: wrap; gap: 5px; max-height: 84px; overflow-y: auto; }
+.aikw-chip {
+  border: 1px solid var(--accent-border); border-radius: 20px;
+  background: var(--bg); padding: 2px 9px; font-size: 11.5px; color: var(--text-secondary);
+}
+.aikw-chip.on { border-color: var(--accent); background: var(--accent-bg); color: var(--accent); font-weight: 600; }
+
+/* ── settings: AI laid out by JOB ──────────────────────────────────────────
+   Each card is one thing the app does with an API key, not one vendor. The key
+   box inside it belongs to whichever vendor that job is currently pointed at. */
+.jobcard {
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--bg-inset); padding: 13px 14px;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.jobcard-top { display: flex; align-items: center; gap: 9px; }
+.jobcard-top strong { font-size: 13px; }
+.jobcard-top .btn { margin-left: auto; }
+.jobcard-uses { margin: -6px 0 2px; font-size: 11.5px; color: var(--text-subtle); }
+.jobcard-uses b { color: var(--text-secondary); font-weight: 600; }
+.keyrow { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px; align-items: center; }
+
+
+/* ── list pager ────────────────────────────────────────────────────────────
+   Only drawn past PAGE_SIZE rows; below that the list is the whole answer and a
+   pager reading "1" is furniture. */
+.pager {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 5px;
+  padding: 9px 2px 2px; border-top: 1px solid var(--border-faint);
+}
+.pager-info { font: 11.5px var(--mono); color: var(--text-faint); margin-right: auto; }
+.pager-gap { color: var(--text-faint-2); font-size: 12px; padding: 0 2px; }
+.pgbtn {
+  min-width: 27px; height: 27px; padding: 0 7px;
+  border: 1px solid var(--border-strong); border-radius: 7px; background: var(--bg);
+  font: 500 12px var(--mono); color: var(--text-secondary); cursor: pointer;
+}
+.pgbtn:hover:not(:disabled) { background: var(--hover); }
+.pgbtn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.pgbtn:disabled { opacity: .4; cursor: not-allowed; }
+
+/* The scraped-product row reuses .hit; its right-hand column carries queue history
+   rather than a relevance score. */
+.hit-score .sent-n { font: 600 11.5px var(--mono); color: var(--accent); text-align: right; }
+.hit-score .sent-ids {
+  font: 11px var(--mono); color: var(--text-faint); text-align: right;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.hit-score .sent-none { font: 11px var(--ui); color: var(--text-faint-2); text-align: right; }
+
+
+/* ── overlay slots ─────────────────────────────────────────────────────────
+   Three fixed rows, always all three, each carrying its layer number — the
+   ordering rule is the one thing about this feature people get wrong, so it is
+   written on the row rather than in a note underneath. */
+.ov-slot .who b { display: flex; align-items: center; gap: 6px; }
+.ov-z {
+  font: 600 9.5px var(--mono); padding: 1px 6px; border-radius: 20px;
+  background: var(--track); color: var(--text-subtle); white-space: nowrap;
+}
+.ov-z.up { background: #ede9fe; color: var(--purple); }
+.ov-slot .who small.ok { color: var(--success); }
+.ov-slot .pic.dice { display: grid; place-items: center; font-size: 17px; background: var(--accent-bg); }
+.ov-acts { display: flex; gap: 5px; }
+
+/* ── ask-for-text dialog ───────────────────────────────────────────────────
+   Stands in for window.prompt(), which Electron does not implement. Same modal
+   chrome as the log and video popups so it does not read as a different app. */
+.modal-ask { width: min(420px, 90vw); }
+.modal-ask .modal-body { padding: 14px; display: flex; flex-direction: column; gap: 6px; }
+.modal-ask input {
+  height: 36px; border: 1px solid var(--border-strong); border-radius: 7px;
+  background: var(--bg); padding: 0 11px; font-size: 13.5px; outline: none; width: 100%;
+}
+.modal-ask input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-bg); }
+
+/* The ดึงคลิปรีวิว rail holds ONE column, not the two `.rail` is shaped for — its
+   first row is auto-sized, so a lone child collapsed to its content and the log
+   stopped less than halfway down the page while the queue beside it ran to the
+   bottom. One full-height row instead. */
+.clips-page .rail { grid-template-rows: minmax(0, 1fr); }
+.clips-page .rail .logjs { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+
+/* ── confirm dialog (layout B) ─────────────────────────────────────────────
+   The icon disc is the point: "this deletes 62 things" and "this starts a job"
+   used to be the same grey box with OK/Cancel on it. */
+.confirm-body { display: flex; gap: 12px; align-items: flex-start; padding: 15px 15px 4px; }
+.confirm-body h3 { margin: 0 0 3px; font-size: 14px; font-weight: 600; }
+.confirm-say { margin: 0; font-size: 13px; color: var(--text-secondary); }
+.disc {
+  width: 34px; height: 34px; border-radius: 50%; flex: 0 0 auto;
+  display: grid; place-items: center; font-size: 16px;
+}
+.disc.d { background: var(--danger-bg); color: var(--danger); }
+.disc.i { background: var(--accent-bg); color: var(--accent); }
+.confirm-body .note {
+  margin: 9px 0 0; font-size: 12px; padding: 8px 10px; border-radius: 7px;
+  background: var(--bg-inset); border: 1px solid var(--border-faint); color: var(--text-subtle);
+}
+.confirm-body .note.info { background: var(--accent-bg-hover); border-color: var(--accent-border); color: var(--text-secondary); }
+#confirmBackdrop .modal-foot { margin-top: 11px; }
+
+/* Caption made without an API key: hashtags only, from the product title. Not a
+   success and not a failure — its own state, so neither colour lies about it. */
+.cpill.cp-tags { background: var(--accent-bg); color: var(--accent); border-color: var(--accent-border); }
+
+/* ── Shopee captcha wall ───────────────────────────────────────────────────
+   The dialog polls while it is open, so it needs a state that is neither "done"
+   nor "failed" — a spinner that stops and turns green when Shopee answers. */
+.mhead-halt { display: flex; align-items: center; gap: 10px; padding: 14px 15px 0; }
+.mhead-halt strong { font-size: 14px; }
+.probe {
+  display: flex; align-items: center; gap: 9px; margin-top: 11px;
+  padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg-inset); font-size: 12.5px; color: var(--text-subtle);
+}
+.probe.ok { border-color: #bfe6cd; background: #f4fbf6; color: var(--success); }
+.probe .stat { margin-left: auto; font-size: 11px; color: var(--text-faint-2); }
+.spin {
+  width: 13px; height: 13px; border-radius: 50%; flex: 0 0 auto;
+  border: 2px solid var(--border-strong); border-top-color: var(--accent);
+  animation: spin 0.9s linear infinite;
+}
+.spin.done { border-color: var(--success); border-top-color: var(--success); animation: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* Resume sits in front of the auto buttons on every Shopee page, and is the one
+   green thing in the app — it is the only control that undoes a stop. */
+.btn-ok { background: var(--success); border-color: var(--success); color: #fff; }
+.btn-ok:hover { filter: brightness(1.06); }
+
+/* Paired actions inside a space-between footer. Without the wrapper the two start
+   buttons land at opposite ends of the row, which reads as two unrelated things. */
+.foot-actions { display: flex; gap: 8px; align-items: center; }

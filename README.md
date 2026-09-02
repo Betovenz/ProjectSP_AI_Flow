@@ -16,6 +16,34 @@ bridge **ไม่เคย** ยิง request ไปหา Shopee เอง �
 
 ---
 
+## โปรเจกต์อ้างอิง (ref1–ref5)
+
+คอมเมนต์ในโค้ดอ้างถึงโปรเจกต์พวกนี้ด้วยเลข **เลขถูกกำหนดโดยผู้ใช้และเคยเปลี่ยนมาแล้ว**
+เวลาเขียนคอมเมนต์ใหม่ให้ใส่ *ทั้งเลขและชื่อ* (`ref5/Shop Tool`) — ชื่อไม่มีวันชนกัน
+
+| # | โปรเจกต์ | ที่อยู่ | เอาอะไรมาใช้ |
+|---|---|---|---|
+| **ref1** | ProjectSP_AI_Flow (BlueSPite) | `ref/ProjectSP_AI_Flow` | ต้นแบบทั้งโปรเจกต์ — flow-client, runner, prompt, store, extension |
+| **ref2** | TiktokCart Pro | `Project00/Tiktok Cart Extension` | TikTok Shop API (เช็คลิงก์ / showcase add-delete-list) |
+| **ref3** | AutoGT Pro | `ref/AutoGT` | ADB (`devices -l`, push, share intent), โพสต์มือถือ |
+| **ref4** | Shopee Finder | `ref/shopee-finder` | affiliate offer API — **ทำไมต้องยิงจาก MAIN world**, mapping, anti-bot |
+| **ref5** | Shop Tool | `ref/FindAff` | โครง item card (modern/legacy), label id ค่าคอมพิเศษ, `shop/rcmd_items` |
+| **ref6** | triple_bot_app | *(ไม่มีในเครื่องนี้)* | โมเดล Flow, prompt ภาพ/วิดีโอ, 6 direction lists, endpoint ที่ ref1 ยืนยันไว้ |
+| **ref7** | SamuraiVdoSp 1.104 (APK ถอดแล้ว) | `ref/APK01` | **tap automation จริงบนมือถือ** — AccessibilityService + resource-id ของ Shopee ครบทุกขั้น, C2 แบบ poll, เรนเดอร์คลิปบนเครื่องด้วย Media3 |
+
+> `ref/FindAff/README.md` มีบันทึกการแกะ ref5 แบบละเอียด (endpoint, พารามิเตอร์, บั๊กที่เจอ)
+
+**ref6 ไม่มีซอร์สในเครื่องนี้** — คอมเมนต์ที่อ้างถึงมันติดมากับโค้ดที่พอร์ตจาก ref1 ซึ่งเคย
+verify กับ `labs_generate.pyc` ที่คอมไพล์แล้วของ ref6 โดยตรง (`triple_bot_app/webui/`,
+`contentSystemPrompt`, `FLOW_VID_*`) เดิมคอมเมนต์พวกนี้เขียนว่า "ref2" ซึ่งชนกับ ref2 ตัวใหม่
+(TiktokCart) จึงเปลี่ยนเป็น ref6 ทั้ง 23 จุด — **ไม่ได้แตะตรรกะ แค่คอมเมนต์**
+
+> ⚠️ เอกสารข้างในโฟลเดอร์ ref เองก็ใช้เลขของตัวเอง — `ref/APK01/CLIP_PRODUCTION.md`
+> เรียก SamuraiVdoSp ว่า "ref1" ในบรรทัดแรก **เลขในเอกสารของ ref ไม่ตรงกับตารางนี้**
+> ตารางนี้คือฉบับที่ใช้กับโค้ดใน repo นี้เท่านั้น
+
+---
+
 ## เริ่มใช้งาน
 
 ```bash
@@ -88,6 +116,25 @@ sidebar / rail / ระยะขอบ ผ่านตัวแปรชุด�
 - เปิดเบราว์เซอร์ที่ **พอร์ตที่ bind ได้จริง** — bridge เลื่อนพอร์ตเองเมื่อชน watchdog
   จึงอ่านจาก `data/bridge-port` ไม่ใช่เดาว่า 24342
 - ปิดหน้าต่างแอป / Ctrl+C = ตั้งใจปิด ไม่ปลุกขึ้นมาใหม่
+- **รีสตาร์ทเองเมื่อแก้โค้ด** ใน `server/` หรือ `shared/` (ดูหัวข้อถัดไป)
+- **หน้าต่างค้างไว้เสมอเมื่อจบ** ไม่ว่าจะจบแบบไหน — เดิม `pause` เฉพาะตอน exit code ไม่ใช่ 0
+  หน้าต่างจึงหายวับทันทีเมื่อปิดปกติ แยกไม่ออกจาก "มันปิดเอง" และเหตุผลก็เลื่อนหายไปก่อนอ่านทัน
+
+### แก้โค้ดแล้วต้องทำอะไร
+
+| แก้ที่ไหน | ต้องทำอะไร |
+|---|---|
+| `web/` | **refresh หน้าเว็บพอ** — bridge อ่านไฟล์จากดิสก์ทุก request (`cache-control: no-store`) |
+| `server/` `shared/` | **watchdog รีสตาร์ทให้เอง** — Node cache ES module ไว้ในหน่วยความจำ แก้แล้วไม่มีผลจนกว่าจะเปลี่ยนโปรเซส |
+| `extension/` | reload ที่ `chrome://extensions` (แก้ `content/` ต้อง reload แท็บ Shopee/Flow ด้วย) |
+
+การรีสตาร์ทอัตโนมัติ **ไม่นับเป็น crash** จึงไม่ไปสะสมกับตัวกันวนรีสตาร์ท 5 ครั้ง
+
+> **ทำไมต้องเทียบ mtime ไม่ใช่เชื่อ event** — `fs.watch` แบบ recursive บน Windows ยิง event
+> ตอนไฟล์ถูก *อ่าน* ด้วย แค่ bridge บูตขึ้นมา (ซึ่ง import ทุกไฟล์ใน `server/` และ `shared/`)
+> ก็ทริกเกอร์ตัวเองจนวนรีสตาร์ทไม่จบ — รอบแรกที่ทำขึ้นมาพิมพ์ว่า
+> `shared/protocol.mjs, server/ext-link.mjs, … changed` ทั้งที่ไม่มีใครแก้อะไรเลย
+> event เป็นแค่คำใบ้ mtime คือข้อเท็จจริง
 
 ### ทำไม log เป็นภาษาอังกฤษ
 
@@ -165,6 +212,56 @@ Rail ขวา: **รูปอ้างอิงต่อสินค้า** (1
 | ราคาถูก | เทียบกันเองในผลค้นหาชุดนี้ |
 | ค่าคอมฯ | ต้องติ๊ก "ดึงค่าคอมฯ" + ล็อกอิน Shopee Affiliate — ถ้าดึงไม่ได้จะข้ามไป ไม่ทำให้ค้นหาล้ม |
 
+### ค่าคอมมาจากไหน
+
+ยิง `/api/v3/offer/product/list` **จาก content script ที่รันอยู่บนแท็บ
+`affiliate.shopee.co.th`** — แบบ same-origin ท่าเดียวกับ ref3/Shop Tool เป๊ะ
+extension จะเปิด/หาแท็บ affiliate ให้เองตอนต้องใช้ (`affiliateTab()`)
+
+**หัวใจคือคุกกี้ session ต้องถูกส่งไปด้วย และมีแต่ same-site caller เท่านั้นที่ได้ส่ง**
+กว่าจะได้ข้อนี้ผมพลาดมา 2 รอบ:
+
+| รอบ | ทำอะไร | ทำไมพัง |
+|---|---|---|
+| 1 (พอร์ตจาก ref1) | ยิง `shopee.co.th/api/v3/offer/...` + ตั้ง header `referer: affiliate…` | header ไม่ได้เปลี่ยนปลายทาง route นั้นไม่มีบน www · และส่ง `item_id_list`/`shop_id_list` ให้ API ที่รับ `keyword` |
+| 2 | ย้ายไปยิงจาก service worker | `host_permissions` ยกเลิก CORS ให้จริง **แต่ SW เป็น cross-site caller** คุกกี้ `SameSite=Lax` ของ Shopee จึงไม่ถูกส่ง ทุก response กลับมาเป็น signed-out |
+| 3 | ยิงจาก content script (ISOLATED) บนแท็บ affiliate | same-origin แล้วก็จริง แต่ Chrome ติดป้าย fetch จาก ISOLATED world ว่ามาจาก extension → ส่ง `Sec-Fetch-Site: cross-site` → **403** |
+| 4 (ตอนนี้) | ยิงผ่าน **MAIN-world helper** | request เหมือนที่หน้า affiliate ยิงเอง 100% → 200 |
+
+**บทเรียนเดียวกันทั้ง 4 รอบ: request ต้องแยกไม่ออกจากที่หน้าเว็บยิงเอง**
+`offer()` จึง **ไม่มี fallback ไป ISOLATED** (ต่างจาก search/PDP ที่ยอมได้) — ถ้า helper
+ไม่พร้อมจะบอกให้ reload แท็บแทนที่จะเงียบ ๆ ตกไปเจอ 403
+
+### ตรวจ anti-bot
+
+Shopee ตอบ 3 แบบเวลาไม่พอใจ ซึ่งไม่มีอันไหนเป็น error status ที่อ่านออกทันที — redirect ไป
+`/verify/(traffic|captcha)`, 403 เปล่า ๆ, หรือ 200 ที่เป็น HTML · รวมเป็นเงื่อนไขเดียว
+(`verify: true`) แล้ว**หยุดทันทีพร้อมเก็บหน้าที่ได้มาแล้ว** ไม่ยิงซ้ำใส่กำแพง log จะบอกว่า
+*"Shopee ขอให้ยืนยันตัวตน — ค่าคอมได้ไม่ครบ"* · เว้นจังหวะระหว่างหน้าแบบสุ่ม (jitter) ไม่ใช่คงที่
+
+### 3 สัญญาณจาก affiliate row
+
+| ฟิลด์ | ได้อะไร |
+|---|---|
+| `seller_commission_rate` | `"7%"` → `parseFloat` → 7 |
+| `seller_commission_rate > default_commission_rate` | **ค่าคอมพิเศษ** — คนละตัวกับ label id บน search card (เก็บแยกกัน รวมด้วย OR) |
+| `is_free_sample` | **สินค้ารีวิวฟรี** |
+
+`shopid` ดึงจาก `product_link` ด้วย regex ไม่ใช่จาก card — บนการ์ดไม่มีให้เสมอ
+
+รูปแบบ request เป็น API **browse** (`keyword` + `sort_type` + `page_offset`/`page_limit`)
+ไม่ใช่ค้นหาตาม id — ยืนยันจาก `F()` + `stRequest()` ของ Shop Tool (ดู `ref/FindAff`)
+
+ตอนนี้จึงยิงด้วย **keyword เดียวกับที่ค้น** แล้วจับคู่กลับด้วย **itemid อย่างเดียว** (ไม่ใช้
+`shopid_itemid` เพราะ offer list กับ search endpoint ให้ shop id ไม่ตรงกันในบางเคส)
+
+**ความครอบคลุมไม่ครบ 100% โดยธรรมชาติ** — สินค้าที่ไม่ได้อยู่ในแคตตาล็อก affiliate ก็ไม่มีค่าคอม
+log จึงบอกตรง ๆ ว่าจับคู่ได้เท่าไร: `commission: matched 8/12 item(s) from 8 affiliate offer(s)`
+
+บนการ์ดแสดงเป็น **`คอม 10% ≈ ฿38`** — เปอร์เซ็นต์อย่างเดียวตอบไม่ได้ว่าคุ้มไหมเมื่อราคาสินค้า
+ต่างกันตั้งแต่ ฿96 ถึง ฿1,500 (8% ของ ฿96 = ฿8 แต่ 3% ของ ฿1,500 = ฿45) · ได้ `รีวิวฟรี`
+(`is_free_sample`) แถมมาจาก response เดียวกันด้วย
+
 คะแนนเป็นการ **เทียบกันเองภายในผลชุดนั้น** ไม่ใช่คะแนนคุณภาพสัมบูรณ์ — UI จึงโชว์แท่งของ
 ทั้ง 4 สัญญาณกำกับข้างคะแนนรวมเสมอ สินค้าที่ดึงข้อมูลไว้แล้วจะมี ✓ ต่อท้ายชื่อ
 
@@ -185,7 +282,7 @@ Rail ขวา: **รูปอ้างอิงต่อสินค้า** (1
 
 - `0` / ไม่ติ๊ก = ปิดเงื่อนไขนั้น panel ที่ไม่ได้แตะจึงไม่กรองอะไรเลย
 - ช่องที่มีค่าจะ **ขึ้นสีน้ำเงิน** — ไม่งั้น "ทำไมเหลือ 3 รายการ" ต้องไล่หาทีละช่อง
-- ตัวนับ **ตรงเงื่อนไข N / M** อัปเดตระหว่างพิมพ์ · ถ้าเหลือ 0 ตัวเลขเป็นสีแดงและรายการ
+- ตัวนับ **ตรงเงื่อนไข N / M** และ metric **เลือกไว้ N / M** บนหัวหน้า อัปเดตทันทีระหว่างพิมพ์/ติ๊ก · ถ้าเหลือ 0 ตัวเลขเป็นสีแดงและรายการ
   บอกว่า "เจอ M รายการ แต่ไม่มีรายการไหนผ่านเงื่อนไข" — ต่างจาก "ไม่เจออะไรเลย" คนละเรื่อง
 - ตั้ง "ค่าคอม ≥" ทั้งที่ไม่ได้ติ๊ก "ดึงค่าคอมฯ" → เตือนตรง ๆ ว่าจะถูกกรองทิ้งหมด
 - กรองฝั่ง client: ผลค้นหาดึงมาแล้ว การกรองเป็นเลขคณิตล้วน ไม่ต้องยิง Shopee ซ้ำ
@@ -392,10 +489,73 @@ server/
 web/               index.html · app.js · styles.css
 extension/         manifest + background SW + content scripts
 data/              genclip.json (สร้างเอง)
+assets/            โลโก้ที่ generate จาก tools/make-logo.mjs
+dist/              ผลลัพธ์ build portable (gitignored)
 ```
 
 `shared/protocol.mjs` มีสำเนาที่ `extension/src/lib/protocol.js` เพราะ extension import ข้าม
 โฟลเดอร์ตัวเองไม่ได้ — **แก้ไฟล์ไหนต้องแก้อีกไฟล์ด้วย**
+
+---
+
+## build portable
+
+```
+build-portable.bat
+```
+
+ได้ `dist\GenClipStudio\` — ก๊อปไปเครื่องไหนก็รันได้ **ไม่ต้องลง Node ไม่ต้องลง Electron
+ไม่ต้อง npm install** ในเครื่องปลายทาง ข้างในมี Electron runtime + โค้ดแอป + `sound/` +
+`lib/ffmpeg/` + `extension/` ครบ ประมาณ 650 MB
+
+`build-portable.bat --verify` = ตรวจ build เดิมโดยไม่แตะไฟล์
+
+### ครบ/ไม่เกิน ตรวจยังไง
+
+ไฟล์ที่ก๊อปเข้า `resources/app/` **ไม่ได้เขียนมือ** — `tools/build-portable.mjs` เดิน
+import graph จริงจาก `electron/main.js` (รวม dynamic import ผ่าน `mod()`) แล้วก๊อปเฉพาะที่
+เดินถึง ตอนนี้ได้ 21 ไฟล์ จากนั้นตรวจย้อนกลับอีกด้าน: `.mjs`/`.js` ทุกไฟล์ใน
+`resources/app/` ต้องอยู่ใน graph ไม่งั้น build fail
+
+แปลว่า **เพิ่มโมดูลใหม่ = ติดไปเอง ลบโมดูลทิ้ง = build บอกว่ามีไฟล์เกิน** ไม่ต้องมาไล่แก้
+รายชื่อในสคริปต์
+
+ที่ตรวจเพิ่ม: ไฟล์ที่ `extension/manifest.json` อ้างถึงต้องมีจริง · `DEFAULT_PORT` /
+`PORT_SCAN_SPAN` / `SERVICE` / `PROTOCOL_VERSION` ของ `shared/protocol.mjs` กับ
+`extension/src/lib/protocol.js` ต้องตรงกัน · `sound/` ต้องมีไฟล์เสียงอย่างน้อย 1 ไฟล์ ·
+`data/genclip.json` ของเครื่องที่ build **ต้องไม่ติดไปด้วย** (มี API key)
+
+ที่ **ไม่** ติดไป: `tools/` (ใช้ตอน build เท่านั้น) · `server/fake-extension.mjs` (test
+double) · `node_modules/` (แอปไม่มี runtime dependency เลย) · `default_app.asar` ของ
+Electron (หน้าต้อนรับที่ไม่มีวันถูกเรียก)
+
+### เรื่อง port
+
+- bridge จอง 24342 ถ้าไม่ว่างจะไล่ขึ้นไปทีละพอร์ตจนถึง 24362 แล้ว publish พอร์ตจริงลง
+  `data/bridge-port`
+- extension สแกนช่วงเดียวกัน **แบบขนาน** และเช็ค `service === "genclip"` ก่อนต่อ
+  จึงไม่ไปเกาะ dev server ของโปรแกรมอื่นที่บังเอิญอยู่พอร์ตใกล้กัน
+  (ที่ต้องขนานเพราะพอร์ตที่ "รับ connection แล้วเงียบ" กินเวลาเต็ม timeout ต่อพอร์ต —
+  ของจริงวัดได้ 6180 ms → 1591 ms ตอนมีโปรแกรมอื่นถือพอร์ตต้น ๆ อยู่ 9 ตัว)
+- เต็มทั้ง 21 พอร์ต → ขึ้น dialog บอกช่วงที่ลอง + คำสั่ง `netstat` ที่ใช้ตรวจ
+  ไม่ใช่ `EADDRINUSE :::24362` เปล่า ๆ
+- เปิดซ้ำได้ทีละหน้าต่างเดียว (`requestSingleInstanceLock`) ตัวที่สองจะเด้งหน้าต่างเดิม
+  ขึ้นมาแทนที่จะไปจอง 24343 แล้วนั่งรอ extension ที่คุยกับตัวแรกอยู่
+
+### โลโก้
+
+```
+npm run logo
+```
+
+`tools/make-logo.mjs` วาดจากรูปทรงชุดเดียว → `assets/logo-*.png`, `assets/genclip.ico`
+และ `extension/icons/genclip-*.png` (favicon กับ brand mark ใน `web/index.html` วาดตาม
+สัดส่วนเดียวกัน)
+
+- **หน้าต่าง + taskbar** — `BrowserWindow({ icon })` + `app.setAppUserModelId()`
+- **ตัว .exe** — `tools/patch-exe-icon.mjs` เขียนทับ RT_ICON/RT_GROUP_ICON ใน PE โดยตรง
+  เขียนทับ *ในที่เดิม* และย่อขนาดที่บันทึกไว้เท่านั้น ไม่ขยาย .rsrc ไม่ขยับ section
+  จึงไม่ต้องใช้ rcedit หรือเครื่องมือนอกโปรเจกต์
 
 ---
 
@@ -428,7 +588,8 @@ data/              genclip.json (สร้างเอง)
 2. **ต้องมีแท็บ `shopee.co.th` (www) เปิดอยู่** ตอนสแกน — แท็บ `affiliate.shopee.co.th`
    อย่างเดียวไม่พอ เพราะ `/api/v4/...` ต้องยิงจาก origin www
 
-3. **ไอคอน extension** เป็น placeholder ที่ generate ด้วย `node extension/icons/make-icons.mjs`
+3. **โลโก้** generate ด้วย `node tools/make-logo.mjs` — เขียนทั้ง `assets/logo-*.png`,
+   `assets/genclip.ico` (ไอคอนหน้าต่าง/taskbar) และ `extension/icons/genclip-*.png` จากรูปทรงชุดเดียวกัน
 
 4. `generateImage()` คาดว่า Flow คืน `fifeUrl` แบบ synchronous — ถ้าเจอเคส acknowledge-then-poll
    จะโยน error ชัดเจนแทนการเดา endpoint (ยังไม่มีหลักฐานยืนยัน endpoint poll ของ *ภาพ*)

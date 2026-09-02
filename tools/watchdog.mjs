@@ -18,7 +18,7 @@
 // so those lines land in this console unbuffered.
 
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, rmSync, statSync, watch } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -76,6 +76,16 @@ function banner() {
   console.log(`  mode   : ${what}`);
   if (mode.openBrowser) console.log("  ui     : browser, opened once the bridge is listening");
   if (mode.debug) console.log("  log    : debug - one line per fetch");
+  console.log("  reload : auto-restarts on edits to server/ and shared/");
+  console.log("           (web/ needs no restart - just refresh the browser)");
+  // Bridge-only modes have no Chromium, so the four text effects (intro card,
+  // outro card, caption fade, kinetic caption) cannot render Thai and get
+  // skipped. Say it here rather than only in the Merge page's fx panel — this
+  // is the window the operator is looking at when they choose a mode.
+  if (!mode.electron) {
+    console.log(yellow("  fx     : text effects OFF - no Chromium in this mode"));
+    console.log("           for intro/outro/caption fx run:  watchdog.bat app");
+  }
   console.log("  stop   : Ctrl+C");
   console.log(dim("  ---------------------------------------------------------"));
   console.log("");
@@ -131,6 +141,7 @@ async function waitForPort(signal) {
 // ──────────────────────────────────────────────────────────── run loop
 const signal = { stopped: false };
 let child = null;
+let restarting = false;
 
 process.on("SIGINT", () => {
   signal.stopped = true;
@@ -141,6 +152,76 @@ process.on("SIGINT", () => {
   // isn't (e.g. SIGINT delivered programmatically).
   if (child && child.exitCode === null) child.kill();
 });
+
+// ──────────────────────────────────────────────── reload on source change
+// `web/` needs no restart — the bridge reads those files off disk per request, so
+// a browser refresh is enough. `server/` and `shared/` do: Node caches ES modules
+// in memory for the life of the process, so an edit there is invisible until the
+// process is replaced. Doing that by hand every time is the thing this removes.
+const WATCH_DIRS = ["server", "shared"];
+const RESTART_DEBOUNCE_MS = 250;
+
+/** Every watched file's last-modified time, so a fired event can be checked
+ *  against reality instead of trusted. */
+const mtimes = new Map();
+
+function seedMtimes(dir) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) seedMtimes(full);
+    else if (/\.(mjs|js|json)$/.test(entry.name)) {
+      try { mtimes.set(full, statSync(full).mtimeMs); } catch { /* vanished mid-walk */ }
+    }
+  }
+}
+
+/** True only if the file's mtime actually moved since we last looked.
+ *
+ *  Node's recursive fs.watch on Windows fires for reads as well as writes, so
+ *  merely STARTING the bridge (which imports every file under server/ and
+ *  shared/) tripped the watcher and restarted it in a loop — the first run of
+ *  this reported "shared/protocol.mjs, server/ext-link.mjs, … changed" a
+ *  fraction of a second after boot, having changed nothing. The event is a hint;
+ *  the mtime is the fact. */
+function reallyChanged(full) {
+  let mtime;
+  try { mtime = statSync(full).mtimeMs; } catch { return mtimes.delete(full); }
+  if (mtimes.get(full) === mtime) return false;
+  mtimes.set(full, mtime);
+  return true;
+}
+
+function watchSources() {
+  let timer = null;
+  let pending = new Set();
+  for (const dir of WATCH_DIRS) {
+    const root = join(ROOT, dir);
+    try {
+      seedMtimes(root);
+      watch(root, { recursive: true }, (_event, file) => {
+        if (!file || !/\.(mjs|js|json)$/.test(file)) return;
+        const full = join(root, String(file));
+        if (!reallyChanged(full)) return;
+        pending.add(`${dir}/${String(file).replace(/\\/g, "/")}`);
+        clearTimeout(timer);
+        // Editors write a file in several operations (truncate, write, rename), so
+        // one save fires the callback repeatedly — debounce, or a single save
+        // costs several restarts.
+        timer = setTimeout(() => {
+          const files = [...pending];
+          pending = new Set();
+          if (signal.stopped || restarting || !files.length) return;
+          restarting = true;
+          console.log("");
+          say(`${files.join(", ")} changed - restarting`);
+          if (child && child.exitCode === null) child.kill();
+        }, RESTART_DEBOUNCE_MS);
+      });
+    } catch (err) {
+      say(yellow(`could not watch ${dir}/ (${err.message}) - restart by hand after editing it`));
+    }
+  }
+}
 
 async function runOnce() {
   const [cmd, args] = mode.electron
@@ -190,6 +271,8 @@ async function main() {
     });
   }
 
+  watchSources();
+
   let restarts = 0;
   let fastFails = 0;
 
@@ -197,6 +280,16 @@ async function main() {
     const startedAt = Date.now();
     const code = await runOnce();
     const uptime = Math.round((Date.now() - startedAt) / 1000);
+
+    // A reload kill looks exactly like an intentional stop from the exit code —
+    // both are signalled — so the flag is what separates "the operator saved a
+    // file" from "the operator pressed Ctrl+C". Without it, every save would end
+    // the watchdog instead of restarting it.
+    if (restarting && !signal.stopped) {
+      restarting = false;
+      fastFails = 0;   // not a crash; must not count toward the give-up guard
+      continue;
+    }
 
     if (signal.stopped || code === 0) {
       console.log("");

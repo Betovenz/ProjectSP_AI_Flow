@@ -70,7 +70,7 @@ export function fromMicro(v) {
 }
 
 // Shopee's search cards report sold counts as pre-formatted Thai text, not a number
-// ("1.2พัน", "500", "3หมื่น+") — confirmed against ref3's own live parser (Shop Tool's
+// ("1.2พัน", "500", "3หมื่น+") — confirmed against ref5/Shop Tool's own live parser (ref/FindAff,
 // injected-script.min.js), which is the only ground truth we have for this endpoint's
 // current shape. Order matters: check the biggest magnitude word first so "3.5แสน"
 // doesn't get caught by a looser pattern.
@@ -96,11 +96,11 @@ export function parseThaiCount(text) {
 }
 
 // Shopee tags "ค่าคอมพิเศษ" (extra affiliate commission) as a plain label id on the
-// search card itself — ref3 (Shop Tool, see ref/FindAff) reads it exactly this way.
+// search card itself — ref5/Shop Tool (ref/FindAff) reads it exactly this way.
 // That matters because it means the flag is FREE: no affiliate login, no second API
 // call, unlike the commission RATE which still needs api/v3/offer/product/list.
 //
-// The id is a shopee.co.th constant as of Shop Tool 2.0.0. If Shopee ever renumbers
+// The id is a shopee.co.th constant as of ref5/Shop Tool 2.0.0. If Shopee ever renumbers
 // it, this silently reads false for everything rather than erroring — which is why
 // the UI filter that uses it says what it depends on.
 export const EXTRA_COMM_LABEL_ID = 1428713;
@@ -123,7 +123,7 @@ function pick(obj, paths) {
  *   - "modern": item.item_card_displayed_asset + item.item_data (name/price live on
  *     the asset object, ids/sold-count text live on item_data)
  *   - "legacy": item.item_basic, with price/shopid/itemid flat on it
- * Both were confirmed against ref3's own parser (see THAI_MAGNITUDE above) — but
+ * Both were confirmed against ref5/Shop Tool's own parser (see THAI_MAGNITUDE above) — but
  * neither exposes a plain numeric sold count OR a documented image field for a search
  * card, only for the PDP endpoint. So `sold` here is Shopee's own rounded estimate
  * (parsed from its Thai-shorthand text), and `image`/`rating` are looked up across
@@ -275,6 +275,53 @@ export function rankProducts(items, weights = {}) {
  * Scanning a pasted link (normaliseProduct below) still gets the full record —
  * this is the cheap path, not a replacement for it.
  */
+/**
+ * An affiliate offer row -> the same product shape a search card produces.
+ *
+ * The offer list is now the SOURCE whenever commission matters (ref4/shopee-finder
+ * only ever searches it), so its rows have to be interchangeable with search
+ * results: the ranker reads `sold` and `ratingCount`, the selection reads `id`,
+ * and the queue hand-off reads `url` and `images`. The extension already maps the
+ * Shopee-specific field names; this fills in the rest of the contract rather than
+ * leaving four different call sites to remember which fields an offer row lacks.
+ */
+export function normaliseOfferItem(row = {}) {
+  const shopid = String(row.shopid || "");
+  const itemid = String(row.itemid || "");
+  const price = Number(row.price) || 0;
+  const image = String(row.image || "");
+  return {
+    id: `${shopid}_${itemid}`,
+    shopid,
+    itemid,
+    name: String(row.name || "").trim(),
+    url: row.link || pdpUrl(shopid, itemid),
+    image,
+    images: image ? [image] : [],
+    price,
+    priceBefore: 0,
+    discount: 0,
+    // The offer row carries lifetime and monthly separately, same as a search card.
+    sold: Number(row.historicalSold) || Number(row.monthlySold) || 0,
+    monthlySold: Number(row.monthlySold) || 0,
+    stock: 0,
+    rating: Number(row.rating) || 0,
+    // The offer list gives a star average with no review count. Treated as fully
+    // confident rather than as zero: scoring it 0 would rank every affiliate
+    // product below every search result, which is backwards.
+    ratingCount: Number(row.rating) > 0 ? 30 : 0,
+    liked: 0,
+    shopName: String(row.shopName || "").trim(),
+    shopLocation: "",
+    isOfficialShop: Boolean(row.isOfficialShop),
+    isPreferredPlus: false,
+    hasExtraComm: Boolean(row.hasExtraComm),
+    isFreeSample: Boolean(row.isFreeSample),
+    commissionRate: Number(row.commissionRate) || 0,
+    fromOffer: true,
+  };
+}
+
 export function productFromSearchHit(hit = {}) {
   return {
     ...hit,

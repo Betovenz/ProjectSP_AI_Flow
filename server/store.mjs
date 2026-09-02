@@ -1,4 +1,4 @@
-// Flat-file store for GenClip. One JSON document, debounced atomic writes.
+﻿// Flat-file store for GenClip. One JSON document, debounced atomic writes.
 //
 // Deliberately not a database: the whole working set is a few hundred products and
 // jobs on a single operator's machine, and a plain file keeps the app dependency-free
@@ -53,11 +53,111 @@ function emptyDb() {
         onlyExtraComm: false,
         onlyMall: false,
       },
+      // AI providers, for caption + voiceover (ref7's clip pipeline uses both).
+      //
+      // Keys live here like every other setting, which means PLAIN TEXT in
+      // data/genclip.json. That is a deliberate call for a single-operator local
+      // app — there is no keychain to lean on and encrypting with a key stored
+      // beside the ciphertext protects nobody — but it is stated in the UI so it
+      // is a known trade rather than a surprise. They are never sent to the
+      // browser: snapshot() replaces each with a has/hasn't boolean.
+      ai: {
+        provider: "openai",       // which one caption() talks to
+        keys: { openai: "", google: "", openrouter: "" },
+        captionModel: "",         // blank = the provider's default below
+        ttsProvider: "google",    // google | openrouter
+        ttsModel: "",
+        ttsVoice: "",
+      },
+      // Merge Clip rules — defaults taken from the handoff design's rail.
+      merge: {
+        transition: "cut",        // "cut" | "xfade"
+        // เพลงประกอบ. "system" draws from the app's own sound/ folder, "folder"
+        // from one the operator points at; either way a track is picked per video.
+        music: "system",          // "system" | "none" | "folder"
+        musicDir: "",             // the operator's folder, for music === "folder"
+        export: "1080x1920@30",
+        maxSeconds: 145,          // 2:25 — ceiling on the finished video, 0 = ไม่จำกัด
+        shuffle: true,            // ref3 shuffles sources so repeat runs differ
+        deleteSource: false,
+        // ref7's 12 effects (ref/APK01 CLIP_PRODUCTION.md §6), each switchable on
+        // its own with `fancyFx` as the master ref7 also has. Defaults are the
+        // subset that needs nothing external: no API key, no Chromium, no music
+        // library — so a fresh install produces a better cut than a bare concat
+        // without the operator configuring anything first.
+        fancyFx: true,
+        fx: {
+          rhythm: true, transition: true, flash: false, motions: false,
+          frame: false, progress: true, intro: false, outro: false,
+          textfade: false, kinetic: false, templates: true, introSfx: false,
+        },
+        // AI voiceover on the merged video. Off by default because it spends
+        // tokens per video and needs a key.
+        voiceover: false,
+        // Start merging a product the moment its clips land, instead of waiting
+        // for someone to tick it and press the button.
+        autoMerge: false,
+        // A PNG frame laid over the finished video. The operator supplies the
+        // artwork — this is shop branding, not something the app can invent.
+        //
+        // The three slots are INDEPENDENT, not an exclusive choice: a video can
+        // carry a header banner, a footer banner and a full-screen frame at once.
+        // `mode` only decides where the artwork comes from.
+        //   none    off
+        //   manual  one uploaded file per slot (paths into MEDIA_DIR/overlays)
+        //   auto    one folder per slot, a frame drawn at random per render
+        overlay: {
+          mode: "none",
+          top: "", bottom: "", full: "",            // manual: uploaded files
+          topDir: "", bottomDir: "", fullDir: "",   // auto: folders to draw from
+        },
+      },
+      // The ดึงคลิปรีวิว page: one keyword list + one filter set drives an
+      // autosearch that fills a queue, which then pulls buyer review clips off
+      // each product's comment list (ref4's get_ratings) one product at a time.
+      remix: {
+        keywords: "",             // one keyword per LINE — the page's main input
+        videoCount: 6,            // clips per product, 1-20 (each is a download + an ffmpeg segment)
+        // Hard cut-offs, same set ref4 filters on. 0/"" means "don't filter on this".
+        minCommission: 0,         // %   — needs the affiliate offer list, see autosearch()
+        minMonthlySold: 0,        // ชิ้น/เดือน
+        minPrice: 0,              // บาท
+        maxPrice: 0,              // บาท
+        minRating: 0,             // ดาว
+        onlyExtraComm: false,
+        onlyMall: false,
+        onlyFreeSample: false,
+        // Paging fast and at a FIXED interval is what trips Shopee's verify page,
+        // so the gap between products is a random range, not a constant — ref4
+        // does the same (vcDelayMin/vcDelayMax).
+        delayMin: 1.2,            // seconds
+        delayMax: 2.5,
+        skipSeen: true,           // never re-pull an itemid already pulled
+        dropNoClip: true,         // a product with 0 review clips can't make a video
+        autoStart: true,          // start draining as soon as autosearch queues something
+        // AI keyword mode. Off, the textarea IS the keyword list. On, the textarea
+        // is a theme and the AI writes the keywords — 20 at a time, another 20 when
+        // those are spent, for as long as the operator lets it run.
+        aiKeywords: false,
+        aiBatchSize: 20,          // keywords per AI call
+        aiMaxIdleRounds: 2,       // consecutive batches that queue nothing before stopping
+      },
     },
     // Named prompt presets — the "ชุด Prompt" list on the Setting Prompt page.
     // One is seeded on first load (see load()); everything the generate pipeline
     // needs lives on the preset, not in settings.
     presets: [],
+    mergeJobs: [],  // Merge Clip queue — separate lifecycle from `jobs`
+    clipJobs: [],   // ดึงคลิปรีวิว queue — one card per product, drained one at a time
+    // itemids that have already been through the clip queue. Kept so re-running
+    // the same keyword list tomorrow returns new products instead of the same
+    // ones (ref4 keeps the equivalent `searched` set for exactly this reason).
+    seenItems: [],
+    // Every keyword the AI has already produced. Sent back to it as a "don't
+    // repeat these" list, because a model asked twice for "keywords for Thai
+    // Shopee" returns very nearly the same twenty both times.
+    aiKeywords: [],
+    clipPresets: [],// saved keyword + filter sets
     products: [],   // scanned product records
     searches: [],   // recent keyword searches (most recent first, capped)
     jobs: [],       // generate queue — working list, prunable via clearJobs()
@@ -148,11 +248,28 @@ export function updateSettings(patch = {}) {
   // `{...s.settings.rank, ...patch.rank}` runs, so merging there merges the
   // partial with itself and every weight the operator didn't just touch is lost.
   // (Moving one slider silently reset the other three to their defaults.)
-  const prevRank = s.settings.rank;
-  const prevFilters = s.settings.filters;
+  // Every nested object here arrives as a PARTIAL (one slider, one checkbox), so
+  // each has to merge rather than replace — and each previous value must be read
+  // BEFORE the spread below, which has already overwritten it by the time a
+  // `{...s.settings.x, ...patch.x}` would run (that merges the partial with
+  // itself and silently drops every field the operator didn't just touch).
+  const prev = {
+    rank: s.settings.rank, filters: s.settings.filters,
+    merge: s.settings.merge, ai: s.settings.ai, remix: s.settings.remix,
+  };
   s.settings = { ...s.settings, ...patch };
-  if (patch.rank) s.settings.rank = { ...prevRank, ...patch.rank };
-  if (patch.filters) s.settings.filters = { ...prevFilters, ...patch.filters };
+  for (const key of ["rank", "filters", "merge", "ai", "remix"]) {
+    if (patch[key]) s.settings[key] = { ...prev[key], ...patch[key] };
+  }
+  // `ai.keys` is a partial one level deeper — saving one provider's key must not
+  // wipe the other three. An empty string is a real value here (clearing a key),
+  // so only keys absent from the patch are carried over.
+  if (patch.ai?.keys) s.settings.ai.keys = { ...prev.ai?.keys, ...patch.ai.keys };
+  // Same one-level-deeper rule for the fx switches: the UI sends ONE flag per
+  // click, and replacing the object would turn on one effect by turning off the
+  // other eleven.
+  if (patch.merge?.fx) s.settings.merge.fx = { ...prev.merge?.fx, ...patch.merge.fx };
+  if (patch.merge?.overlay) s.settings.merge.overlay = { ...prev.merge?.overlay, ...patch.merge.overlay };
   persist();
   return s.settings;
 }
@@ -177,7 +294,7 @@ export function defaultPreset(name = "ชุดเริ่มต้น") {
   return {
     id: `p${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`,
     name,
-    // Image-then-video (I2V) — matches ref2's own primary "Clip 8s" flow; see
+    // Image-then-video (I2V) — matches ref6's own primary "Clip 8s" flow; see
     // shared/catalog.mjs's header comment for why this is the default over R2V.
     videoModel: "veo_3_1_i2v_lite",
     imageModel: "NARWHAL",
@@ -375,6 +492,24 @@ export function searches() {
   return load().searches;
 }
 
+/**
+ * Drop rows from the most recent search — the ค้นหาคำ list's own "ลบที่เลือก".
+ *
+ * A search hit is not a stored product, so there is nothing in `products` to
+ * delete; the row only exists inside this search record. Editing the record is
+ * therefore the only way to make the removal survive the next state push, which
+ * would otherwise paint the row straight back.
+ */
+export function dropSearchItems(ids = null) {
+  const s = load();
+  const latest = s.searches[0];
+  if (!latest) return 0;
+  const before = latest.items.length;
+  latest.items = ids ? latest.items.filter((it) => !ids.includes(it.id)) : [];
+  persist();
+  return before - latest.items.length;
+}
+
 // ------------------------------------------------------------------ jobs
 let jobSeq = 0;
 
@@ -431,6 +566,83 @@ export function updateJob(id, patch) {
   return s.jobs[idx];
 }
 
+// ------------------------------------------------------------------ merge jobs
+// Kept in their own list rather than mixed into `jobs`: a merge has a different
+// lifecycle (no Flow, no scenes, no order-number reuse) and the Dashboard queue
+// filters/counts would have to special-case it everywhere.
+export function mergeJobs() {
+  const s = load();
+  if (!Array.isArray(s.mergeJobs)) s.mergeJobs = [];
+  return s.mergeJobs;
+}
+
+export function addMergeJob(job) {
+  const s = load();
+  mergeJobs();
+  const record = {
+    ...job,
+    id: job.id || `m${Date.now().toString(36)}${Math.floor(Math.random() * 1e4).toString(36)}`,
+    status: "queued", progress: 0, stage: "queued",
+    createdAt: Date.now(), updatedAt: Date.now(),
+  };
+  s.mergeJobs.unshift(record);
+  if (s.mergeJobs.length > 200) s.mergeJobs.length = 200;
+  persist();
+  return record;
+}
+
+export function updateMergeJob(id, patch) {
+  const s = load();
+  const list = mergeJobs();
+  const idx = list.findIndex((j) => j.id === id);
+  if (idx < 0) return null;
+  s.mergeJobs[idx] = { ...s.mergeJobs[idx], ...patch, updatedAt: Date.now() };
+  // Progress ticks several times a second during an encode; persisting each one
+  // would rewrite the whole db file continuously. The debounce in persist()
+  // already coalesces those, so this stays a plain call.
+  persist();
+  return s.mergeJobs[idx];
+}
+
+/** Atomically claim the oldest queued merge job — marked running in the same
+ *  tick it is picked, so nothing can hand the same job to two encoders. */
+export function claimNextMergeJob() {
+  const list = mergeJobs();
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (list[i].status === "queued") {
+      const job = list[i];
+      updateMergeJob(job.id, { status: "running", stage: "starting", startedAt: Date.now(), error: "" });
+      return list.find((j) => j.id === job.id);
+    }
+  }
+  return null;
+}
+
+/** A merge job persisted as "running" belongs to a bridge that no longer exists
+ *  — nothing is encoding it and nothing can cancel it. Same reasoning as
+ *  reconcileOrphanedJobs() for the generate queue. */
+export function reconcileOrphanedMergeJobs() {
+  const list = mergeJobs();
+  let count = 0;
+  for (const j of list) {
+    if (j.status === "running") {
+      j.status = "failed";
+      j.error = "งานค้างจากบริดจ์ที่รีสตาร์ท";
+      j.finishedAt = Date.now();
+      count += 1;
+    }
+  }
+  if (count) persist();
+  return count;
+}
+
+export function clearMergeJobs(ids = null) {
+  const s = load();
+  mergeJobs();
+  s.mergeJobs = s.mergeJobs.filter((j) => j.status === "running" || (ids ? !ids.includes(j.id) : false));
+  persist();
+}
+
 // ------------------------------------------------------------------ order numbers
 // Persisted sequence behind media-store.mjs's genOrderNumber() — survives restarts so
 // order numbers keep sorting in creation order across sessions.
@@ -472,4 +684,261 @@ export function clearHistoryByStatus(status) {
   s.history = s.history.filter((h) => h.status !== status);
   persist();
   return before - s.history.length;
+}
+
+// ------------------------------------------------------------------ review clips
+// Buyer review videos pulled off a product's Shopee comments (ACTION.SHOPEE_REVIEWS),
+// already downloaded to disk. Kept SEPARATE from `jobs`: these are not something
+// GenClip generated, they have no queue lifecycle, and the Merge Clip page has to be
+// able to tell the two pools apart — a review clip is somebody else's footage and
+// carries a real person's comment text with it.
+export function reviewClips() {
+  const s = load();
+  if (!Array.isArray(s.reviewClips)) s.reviewClips = [];
+  return s.reviewClips;
+}
+
+/** Add clips, newest first, skipping any source URL already on file. */
+export function addReviewClips(list = []) {
+  const s = load();
+  reviewClips();
+  const known = new Set(s.reviewClips.map((c) => c.url));
+  const added = [];
+  for (const clip of list) {
+    if (!clip?.url || known.has(clip.url)) continue;
+    known.add(clip.url);
+    const record = { id: `rv_${Date.now().toString(36)}_${added.length}`, fetchedAt: Date.now(), ...clip };
+    added.push(record);
+  }
+  s.reviewClips.unshift(...added);
+  if (s.reviewClips.length > 400) s.reviewClips.length = 400;
+  persist();
+  return added;
+}
+
+export function clearReviewClips(ids = null) {
+  const s = load();
+  reviewClips();
+  s.reviewClips = ids ? s.reviewClips.filter((c) => !ids.includes(c.id)) : [];
+  persist();
+}
+
+// ------------------------------------------------------------------ clip queue
+// The ดึงคลิปรีวิว page. One job per PRODUCT: find its review videos, download
+// them, then write a caption + hashtags for the post step. Separate from both
+// `jobs` (Flow generation) and `mergeJobs` (ffmpeg) because it has its own
+// lifecycle and its own failure that is not a failure — a product with no review
+// clips is a normal outcome, not an error.
+//
+// Stages, ported from ref4's own vocabulary (src/content.js):
+//   queued -> pulling -> captioning -> done
+//                     \-> noclip        (scanned everything, product has none)
+//                     \-> failed        (a real error)
+//                     \-> captcha       (Shopee asked to verify — HALTS the queue)
+export const CLIP_STAGE = {
+  QUEUED: "queued", PULLING: "pulling", CAPTIONING: "captioning",
+  DONE: "done", NOCLIP: "noclip", FAILED: "failed", CAPTCHA: "captcha",
+};
+
+export function clipJobs() {
+  const s = load();
+  if (!Array.isArray(s.clipJobs)) s.clipJobs = [];
+  return s.clipJobs;
+}
+
+/** Append jobs in the order given — the queue drains oldest first. */
+/**
+ * The queue holds at most CLIP_SLOTS cards — 15 pages of 100.
+ *
+ * It is a fixed number of SLOTS, not a rolling buffer: a card is only dropped to
+ * make room once it is finished, so a full queue REFUSES new products rather than
+ * quietly evicting ones that have not been pulled yet. autosearch tops it back up
+ * as slots free, which is what keeps it at 1500 during a continuous run.
+ */
+export const CLIP_SLOTS = 1500;
+
+/** How many slots are free right now — what autosearch is allowed to add. */
+export function clipSlotsFree() {
+  return Math.max(0, CLIP_SLOTS - clipJobs().length);
+}
+
+export function addClipJobs(list = []) {
+  const s = load();
+  clipJobs();
+  const known = new Set(s.clipJobs.map((j) => j.itemid));
+  const added = [];
+  // Finished cards are the only ones that may be evicted, and only to make room
+  // for something new. Nothing that has not been pulled is ever discarded.
+  const room = () => CLIP_SLOTS - (s.clipJobs.length + added.length);
+  const evictOne = () => {
+    const i = s.clipJobs.findIndex((j) => [CLIP_STAGE.DONE, CLIP_STAGE.NOCLIP, CLIP_STAGE.FAILED].includes(j.status));
+    if (i < 0) return false;
+    s.clipJobs.splice(i, 1);
+    return true;
+  };
+
+  for (const job of list) {
+    if (!job?.itemid || known.has(String(job.itemid))) continue;
+    if (room() <= 0 && !evictOne()) break;      // full of unfinished work — stop
+    known.add(String(job.itemid));
+    added.push({
+      id: `cj_${Date.now().toString(36)}_${added.length}`,
+      status: CLIP_STAGE.QUEUED,
+      createdAt: Date.now(),
+      videos: [], caption: "", hashtags: [], error: "",
+      ...job,
+      itemid: String(job.itemid),
+      shopid: String(job.shopid || ""),
+    });
+  }
+  s.clipJobs.push(...added);
+  persist();
+  return added;
+}
+
+export function updateClipJob(id, patch) {
+  const s = load();
+  const list = clipJobs();
+  const idx = list.findIndex((j) => j.id === id);
+  if (idx < 0) return null;
+  s.clipJobs[idx] = { ...s.clipJobs[idx], ...patch, updatedAt: Date.now() };
+  persist();
+  return s.clipJobs[idx];
+}
+
+export function clipJob(id) {
+  return clipJobs().find((j) => j.id === id) || null;
+}
+
+/** Take the next queued job and mark it running, atomically enough for one process. */
+export function claimNextClipJob() {
+  const list = clipJobs();
+  const next = list.find((j) => j.status === CLIP_STAGE.QUEUED);
+  if (!next) return null;
+  return updateClipJob(next.id, { status: CLIP_STAGE.PULLING, startedAt: Date.now() });
+}
+
+/**
+ * A job left mid-flight by a crash or a restart. Nothing is draining at boot, so
+ * anything still marked running is stale — put it BACK in the queue rather than
+ * failing it: no clips were lost, the pull simply never finished.
+ */
+export function reconcileOrphanedClipJobs() {
+  const list = clipJobs();
+  let n = 0;
+  for (const j of list) {
+    if (j.status !== CLIP_STAGE.PULLING && j.status !== CLIP_STAGE.CAPTIONING) continue;
+    updateClipJob(j.id, { status: CLIP_STAGE.QUEUED, error: "" });
+    n += 1;
+  }
+  return n;
+}
+
+/** Clear finished jobs. A job still running is never removed out from under the runner. */
+export function clearClipJobs(ids = null) {
+  const s = load();
+  clipJobs();
+  const running = new Set([CLIP_STAGE.PULLING, CLIP_STAGE.CAPTIONING]);
+  s.clipJobs = s.clipJobs.filter((j) => running.has(j.status) || (ids ? !ids.includes(j.id) : false));
+  persist();
+}
+
+/** Put failed/captcha/noclip jobs back in the queue. */
+export function retryClipJobs(ids = null) {
+  const list = clipJobs();
+  const retryable = new Set([CLIP_STAGE.FAILED, CLIP_STAGE.CAPTCHA, CLIP_STAGE.NOCLIP]);
+  let n = 0;
+  for (const j of list) {
+    if (!retryable.has(j.status)) continue;
+    if (ids && !ids.includes(j.id)) continue;
+    updateClipJob(j.id, { status: CLIP_STAGE.QUEUED, error: "" });
+    n += 1;
+  }
+  return n;
+}
+
+// ------------------------------------------------------------------ seen items
+export function isSeenItem(itemid) {
+  const s = load();
+  if (!Array.isArray(s.seenItems)) s.seenItems = [];
+  return s.seenItems.includes(String(itemid));
+}
+
+export function markSeenItem(itemid) {
+  const s = load();
+  if (!Array.isArray(s.seenItems)) s.seenItems = [];
+  const id = String(itemid);
+  if (s.seenItems.includes(id)) return;
+  s.seenItems.push(id);
+  if (s.seenItems.length > 5000) s.seenItems.splice(0, s.seenItems.length - 5000);
+  persist();
+}
+
+// -------------------------------------------------------------- ai keywords
+export function aiKeywords() {
+  const s = load();
+  if (!Array.isArray(s.aiKeywords)) s.aiKeywords = [];
+  return s.aiKeywords;
+}
+
+/** Record a batch; returns only the ones that were actually new. */
+export function addAiKeywords(list = []) {
+  const s = load();
+  aiKeywords();
+  const known = new Set(s.aiKeywords.map((k) => k.toLowerCase()));
+  const added = [];
+  for (const raw of list) {
+    const kw = String(raw || "").trim();
+    if (!kw || known.has(kw.toLowerCase())) continue;
+    known.add(kw.toLowerCase());
+    added.push(kw);
+  }
+  s.aiKeywords.push(...added);
+  // The ledger only exists to stop repeats. Past a few hundred it stops earning
+  // its place in every prompt, so the oldest fall off first.
+  if (s.aiKeywords.length > 600) s.aiKeywords.splice(0, s.aiKeywords.length - 600);
+  persist();
+  return added;
+}
+
+export function clearAiKeywords() {
+  const s = load();
+  s.aiKeywords = [];
+  persist();
+}
+
+export function clearSeenItems() {
+  const s = load();
+  s.seenItems = [];
+  persist();
+}
+
+export function seenCount() {
+  const s = load();
+  return Array.isArray(s.seenItems) ? s.seenItems.length : 0;
+}
+
+// ------------------------------------------------------------------ clip presets
+export function clipPresets() {
+  const s = load();
+  if (!Array.isArray(s.clipPresets)) s.clipPresets = [];
+  return s.clipPresets;
+}
+
+export function saveClipPreset(name, config) {
+  const s = load();
+  clipPresets();
+  const label = String(name || "").trim() || `ชุดที่ ${s.clipPresets.length + 1}`;
+  const idx = s.clipPresets.findIndex((p) => p.name === label);
+  const record = { id: idx >= 0 ? s.clipPresets[idx].id : `cp_${Date.now().toString(36)}`, name: label, config };
+  if (idx >= 0) s.clipPresets[idx] = record; else s.clipPresets.push(record);
+  persist();
+  return record;
+}
+
+export function deleteClipPreset(id) {
+  const s = load();
+  clipPresets();
+  s.clipPresets = s.clipPresets.filter((p) => p.id !== id);
+  persist();
 }

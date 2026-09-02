@@ -11,9 +11,16 @@
     "watch": "node tools/watchdog.mjs",
     "watch:app": "node tools/watchdog.mjs app",
     "watch:dev": "node tools/watchdog.mjs dev",
-    "check": "node --check server/bridge.mjs && node --check server/runner.mjs && node --check server/store.mjs && node --check shared/prompt.mjs && node --check shared/catalog.mjs && node --check web/app.js && node --check electron/main.js && node --check tools/watchdog.mjs"
+    "get-ffmpeg": "node tools/get-ffmpeg.mjs",
+    "ffmpeg:check": "node tools/ffmpeg-check.mjs",
+    "check": "node --check server/bridge.mjs && node --check server/runner.mjs && node --check server/store.mjs && node --check server/ffmpeg.mjs && node --check server/merge-runner.mjs && node --check shared/prompt.mjs && node --check shared/catalog.mjs && node --check web/app.js && node --check electron/main.js && node --check tools/watchdog.mjs && node --check tools/get-ffmpeg.mjs && node --check tools/ffmpeg-check.mjs && node --check tools/make-logo.mjs && node --check tools/patch-exe-icon.mjs && node --check tools/build-portable.mjs && node tools/check-ui.mjs",
+    "logo": "node tools/make-logo.mjs",
+    "build:portable": "node tools/build-portable.mjs",
+    "build:verify": "node tools/build-portable.mjs --verify"
   },
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {},
   "devDependencies": {
     "electron": "^33.2.0"

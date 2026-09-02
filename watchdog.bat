@@ -35,7 +35,15 @@ if errorlevel 1 (
 node "tools\watchdog.mjs" %*
 set "CODE=%ERRORLEVEL%"
 
-rem Exit code 0 means the watchdog stopped on purpose (Ctrl+C, or the app window
-rem was closed) - no need to hold the window open for a post-mortem.
-if not "%CODE%"=="0" pause
+rem ALWAYS hold the window. It used to pause only on a non-zero exit, which meant
+rem any clean stop made the window vanish the instant it happened - indistinguishable
+rem from "it closed itself", with the reason scrolled away before it could be read.
+rem A stop worth making is a stop worth seeing.
+echo.
+if "%CODE%"=="0" (
+  echo   [watchdog] stopped. Close this window, or run watchdog.bat again to restart.
+) else (
+  echo   [watchdog] exited with code %CODE% - see the error above.
+)
+pause
 exit /b %CODE%

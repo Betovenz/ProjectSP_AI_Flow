@@ -2,12 +2,12 @@
 // text sent to Flow. Shared by the bridge and the web UI (the UI renders a live
 // preview from the same function, so what you see is what gets submitted).
 //
-// The video prompt's safety/speech rules are ported from ref2's contentSystemPrompt
-// (flow-clip8). The IMAGE prompt below is ported near-verbatim from ref2's actual
+// The video prompt's safety/speech rules are ported from ref6's contentSystemPrompt
+// (flow-clip8). The IMAGE prompt below is ported near-verbatim from ref6's actual
 // image-generation template (triple_bot_app/webui/prompt-defaults.js,
 // PROMPT_DEFAULTS["flow-clip8"]) — battle-tested wording, kept in English because
-// that's what ref2 sends. We use the "WithText" variant (imagePromptTemplate, with
-// an H1/H2 header banner baked into the image). ref2 writes H1/H2 with a separate
+// that's what ref6 sends. We use the "WithText" variant (imagePromptTemplate, with
+// an H1/H2 header banner baked into the image). ref6 writes H1/H2 with a separate
 // LLM call before building this prompt; this app has no such step, so instead the
 // image-generation model is instructed to compose the headline/subtitle itself,
 // constrained to only the facts in the "Product details" block below.
@@ -18,7 +18,7 @@ import {
 } from "./catalog.mjs";
 
 // Random per-generation atmosphere, ported from the SAME template file's
-// [TIME_VARIATIONS]/[MOOD_VARIATIONS]/[CAMERA_VARIATIONS] pools (ref2 picks one line
+// [TIME_VARIATIONS]/[MOOD_VARIATIONS]/[CAMERA_VARIATIONS] pools (ref6 picks one line
 // from each via get_unique_random_value() in style_assembly.pyc — confirmed by
 // reading that function's bytecode with Python 3.11 directly, no decompiler).
 const TIME_VARIATIONS = [
@@ -55,7 +55,7 @@ const DIRECTION_PROMPT_LABELS = {
 // "ถือสินค้า (ไม่พูด)" preset; the loop-style factory shots are also silent.
 const SILENT_STYLES = new Set(["silent-product"]);
 
-// Hard safety rails, verbatim in spirit from ref2's contentSystemPrompt. These are
+// Hard safety rails, verbatim in spirit from ref6's contentSystemPrompt. These are
 // non-negotiable and always appended, regardless of the operator's picks.
 export const SAFETY_RULES = [
   "ตัวละครต้องเป็นผู้ใหญ่ (อายุ 18 ปีขึ้นไป) เท่านั้น — ห้ามมีเด็ก ทารก หรือผู้เยาว์ในภาพและวิดีโอเด็ดขาด",
@@ -146,7 +146,7 @@ export function buildPrompt(input = {}) {
   const facts = productBlock(product);
   const extra = clean(input.extraPrompt);
 
-  // ---- image prompt: ref2's imagePromptTemplate (WithText — H1/H2 header banner) ----
+  // ---- image prompt: ref6's imagePromptTemplate (WithText — H1/H2 header banner) ----
   // Only built in "withText" mode. In "noText" mode the runner skips the whole
   // image-generation step (product photo goes straight into the video call), so
   // there is nothing to build a prompt for — see server/runner.mjs's runJob().
@@ -203,7 +203,7 @@ export function buildPrompt(input = {}) {
   if (extra) imageParts.push("", `Additional instruction from operator: ${extra}`);
 
   // NOT filter(Boolean) — imageParts intentionally includes "" entries as blank-line
-  // paragraph separators (matching ref2's own \n\n-spaced template); filtering them
+  // paragraph separators (matching ref6's own \n\n-spaced template); filtering them
   // out would collapse every section onto one dense block.
   imagePrompt = imageParts.join("\n");
   }
@@ -214,10 +214,10 @@ export function buildPrompt(input = {}) {
     "กล้องเคลื่อนนุ่มนวลต่อเนื่องไม่กระตุก โฟกัสที่สินค้าเป็นหลัก ไม่ตัดสลับฉากหลายครั้ง",
     "สินค้าต้องคงรูปเดิมตลอดคลิป — ห้ามให้สินค้าบิดเบี้ยว ละลาย หรือเปลี่ยนรูปทรง",
     textMode === "withText"
-      // ref2's own template strips all text from the video instead of trying to
+      // ref6's own template strips all text from the video instead of trying to
       // preserve it — but the user explicitly wants GenClip's video to keep any
       // on-screen text stable through to the end, and confirmed we don't have to
-      // copy ref2 on every detail. So this stays deliberately different from ref2.
+      // copy ref6 on every detail. So this stays deliberately different from ref6.
       ? "ถ้าในภาพมีข้อความปรากฏอยู่ (เช่น หัวข้อโปรโมชั่นหรือป้ายราคา) ข้อความนั้นต้องอยู่นิ่ง ชัดเจน อ่านออก "
         + "และคงอยู่ตลอดทั้งคลิปจนจบวิดีโอ ห้ามข้อความเลือนหาย บิดเบี้ยว หรือหายไปกลางคลิปเด็ดขาด"
       // "noText" mode: no image-generation step ran, so the frame is the raw product
@@ -232,7 +232,7 @@ export function buildPrompt(input = {}) {
   if (silent) {
     videoParts.push("ไม่มีบทพูดและไม่มีเสียงคนพูดในคลิป — เล่าเรื่องด้วยภาพและการเคลื่อนไหวเท่านั้น");
   } else {
-    // Speech budget: ~2.5 Thai words/second is what ref2's 8s/20-28 word rule implies.
+    // Speech budget: ~2.5 Thai words/second is what ref6's 8s/20-28 word rule implies.
     const lo = Math.round(seconds * 2.5);
     const hi = Math.round(seconds * 3.5);
     videoParts.push(

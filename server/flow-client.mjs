@@ -2,7 +2,7 @@
 // all, which is the whole reason this moved out of the browser (see the header
 // comment in extension/src/content/flow-api.js for the "Failed to fetch" story).
 //
-// Every endpoint/header/body below was verified by importing ref2's COMPILED
+// Every endpoint/header/body below was verified by importing ref6's COMPILED
 // labs_generate.pyc directly with Python 3.11 (bytecode runs as-is, no decompiler
 // needed) and disassembling get_access_token / create_project / upload_image /
 // poll_video / _headers / _client_context / _session_id / _failure_reason, then
@@ -352,7 +352,7 @@ export async function resolveVideoUrl(cookieHeader, mediaName, signal) {
 
 // ------------------------------------------------------------------ concat (multi-scene)
 // Confirmed by disassembling LabsGenerateClient.concatenate_videos in labs_generate.pyc
-// (Python 3.11, same technique as every other endpoint in this file). ref2 does NOT run
+// (Python 3.11, same technique as every other endpoint in this file). ref6 does NOT run
 // local ffmpeg for its scene merge — it asks Flow itself to concatenate the clips
 // server-side. Bearer-only, no reCAPTCHA, no projectId in the body at all.
 const VIDEO_CONCAT_PATH = "runVideoFxConcatenation";

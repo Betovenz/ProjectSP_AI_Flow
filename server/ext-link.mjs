@@ -3,7 +3,7 @@
 // operator's own logged-in tab, and comes back as a *result*. The bridge never calls
 // a provider directly — that is the whole point of the extension being the middleman.
 //
-// Transport is HTTP long-poll rather than a WebSocket. ref1/ref2 both use WS plus a
+// Transport is HTTP long-poll rather than a WebSocket. ref1/ref6 both use WS plus a
 // keepalive ping to fight the MV3 service-worker shutdown; long-poll gets the same
 // latency with no framing code and no dependency, and a dropped poll is simply
 // re-issued by the worker's alarm. The extension holds one open GET /ext/poll; the

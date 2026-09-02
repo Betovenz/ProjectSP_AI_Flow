@@ -34,15 +34,32 @@ async function probe(port, payload) {
   }
 }
 
-/** Locate the bridge. Re-checks the remembered port first, then scans the range. */
+/**
+ * Locate the bridge. Re-checks the remembered port first, then scans the range.
+ *
+ * The scan is PARALLEL. Probed one at a time it was fast only when the range was
+ * empty: any port held by a program that accepts the connection and then never
+ * answers — a hung server, a proxy, a firewall shim — burns the full
+ * DISCOVERY_TIMEOUT_MS, and a few of those in a row put 20-30 seconds between
+ * "extension installed" and "extension connected", which reads as broken. All 21
+ * are loopback requests; issuing them at once costs nothing and bounds discovery
+ * at one timeout regardless of what else is squatting on the range.
+ *
+ * The lowest matching port wins, so two GenClip bridges on one machine give a
+ * stable, predictable answer instead of a race between them.
+ */
 export async function connect(payload) {
   if (basePort && await probe(basePort, payload)) return basePort;
-  for (let port = DEFAULT_PORT; port <= DEFAULT_PORT + PORT_SCAN_SPAN; port += 1) {
-    if (await probe(port, payload)) {
-      basePort = port;
-      await chrome.storage.local.set({ bridgePort: port });
-      return port;
-    }
+
+  const ports = [];
+  for (let port = DEFAULT_PORT; port <= DEFAULT_PORT + PORT_SCAN_SPAN; port += 1) ports.push(port);
+  const hits = await Promise.all(ports.map((port) => probe(port, payload)));
+
+  const found = ports.find((_, i) => hits[i]);
+  if (found) {
+    basePort = found;
+    await chrome.storage.local.set({ bridgePort: found });
+    return found;
   }
   basePort = 0;
   return 0;
