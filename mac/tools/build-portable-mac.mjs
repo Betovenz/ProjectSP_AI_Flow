@@ -51,6 +51,10 @@ const BUNDLE_ID = "com.bmkode.genclip";
 const ICNS = "GenClipStudio.icns";
 
 const ELECTRON_APP = join(ROOT, "node_modules", "electron", "dist", "Electron.app");
+const ELECTRON_EXE = join(ELECTRON_APP, "Contents", "MacOS", "Electron");
+
+/** node's name for an architecture -> lipo's name for the same one. */
+const LIPO_NAME = { arm64: "arm64", x64: "x86_64" };
 
 // The mac entry point. Everything mac-shaped lives behind it; it imports the
 // shared electron/main.js, so the graph walk reaches the whole app from here.
@@ -103,6 +107,21 @@ const args = process.argv.slice(2);
 const verifyOnly = args.includes("--verify");
 const dryRun = args.includes("--dry-run");
 const skipSign = args.includes("--no-sign");
+
+// --target-arch=x64|arm64 asserts which Mac the finished .app is for.
+//
+// Nothing here compiles: the build unpacks Electron's own prebuilt runtime and
+// copies our .js files in beside it, so an Apple Silicon machine can assemble
+// the Intel bundle perfectly well — `npm_config_arch=x64 npm install` is what
+// decides which runtime lands in node_modules, and this flag exists to CHECK
+// that it did. Without it a mistyped env var silently produces two identical
+// arm64 builds under two different names, and nobody finds out until an Intel
+// Mac refuses to open one of them.
+const TARGET_ARCH = (args.find((a) => a.startsWith("--target-arch=")) || "").split("=")[1] || "";
+if (TARGET_ARCH && !LIPO_NAME[TARGET_ARCH]) {
+  console.error(`\n  [x] --target-arch ต้องเป็น arm64 หรือ x64 ไม่ใช่ "${TARGET_ARCH}"\n`);
+  process.exit(1);
+}
 
 const problems = [];
 const warnings = [];
@@ -180,6 +199,32 @@ function requireMac(what) {
   process.exit(1);
 }
 
+/**
+ * Which Mac the Electron runtime in node_modules is built for, read from the
+ * Mach-O header rather than assumed from this machine.
+ *
+ * The bundle's architecture is decided at `npm install` time, not here, so the
+ * host's own process.arch is the wrong thing to report and a worse thing to
+ * trust — under a cross-build they are deliberately different.
+ */
+function electronArch() {
+  let arch;
+  try {
+    arch = run("/usr/bin/lipo", ["-archs", ELECTRON_EXE]).trim();
+  } catch {
+    console.error(`\n  [x] อ่านสถาปัตยกรรมของ ${relative(ROOT, ELECTRON_EXE)} ไม่ได้\n`);
+    process.exit(1);
+  }
+  if (TARGET_ARCH && !arch.includes(LIPO_NAME[TARGET_ARCH])) {
+    console.error(`\n  [x] ขอ build สำหรับ ${TARGET_ARCH} (${LIPO_NAME[TARGET_ARCH]})`
+      + ` แต่ Electron ใน node_modules เป็น ${arch}`);
+    console.error("      ลบ node_modules ทิ้งแล้วลงใหม่โดยระบุสถาปัตยกรรม:");
+    console.error(`        rm -rf node_modules && npm_config_arch=${TARGET_ARCH} npm install\n`);
+    process.exit(1);
+  }
+  return arch;
+}
+
 /** The icon is generated, never committed as a binary nobody can diff — same
  *  rule tools/make-logo.mjs follows on the Windows side. */
 function ensureIcon() {
@@ -221,8 +266,9 @@ function build(graph) {
   }
 
   const icns = ensureIcon();
+  const arch = electronArch();
 
-  console.log(`\n  ${APP_NAME} — portable build (macOS ${process.arch})`);
+  console.log(`\n  ${APP_NAME} — portable build (macOS ${arch}${arch === LIPO_NAME[process.arch] ? "" : `, built on ${process.arch}`})`);
   console.log(`  โมดูลที่ต้องใช้จริง ${graph.files.length} ไฟล์ (คำนวณจาก ${ENTRY})\n`);
 
   rmSync(OUT, { recursive: true, force: true });

@@ -60,7 +60,23 @@ const EVERMEET = {
   ffprobe: "https://evermeet.cx/ffmpeg/getrelease/ffprobe/zip",
 };
 
-const SOURCES = process.arch === "arm64" ? [...ARM_FIRST, EVERMEET] : [EVERMEET];
+// Which Mac the binaries are FOR — not which one is running this script. The two
+// differ when CI builds the Intel download on an Apple Silicon runner, and that
+// is fine because nothing here compiles anything: the archives are prebuilt, and
+// the host's own architecture decides exactly one thing, which is whether the
+// downloaded binary can be TEST-RUN before it is kept.
+const ARCH_ARG = (process.argv.find((a) => a.startsWith("--arch=")) || "").split("=")[1] || "";
+if (ARCH_ARG && !["arm64", "x64"].includes(ARCH_ARG)) {
+  console.error(`--arch must be arm64 or x64, not "${ARCH_ARG}"`);
+  process.exit(1);
+}
+const TARGET = ARCH_ARG || process.arch;
+const CROSS = TARGET !== process.arch;
+
+/** node's name for an architecture -> lipo's name for the same one. */
+const LIPO_NAME = { arm64: "arm64", x64: "x86_64" };
+
+const SOURCES = TARGET === "arm64" ? [...ARM_FIRST, EVERMEET] : [EVERMEET];
 
 const force = process.argv.includes("--force");
 
@@ -152,9 +168,18 @@ async function tryOne(source) {
     const found = findBinary(into, name);
     if (!found) throw new Error(`archive has no ${name}`);
     makeRunnable(found);
+    const arch = archOf(found);
     const banner = works(found);
-    if (!banner) throw new Error(`${name} downloaded but will not run on this Mac (${archOf(found)})`);
-    staged.push({ name, path: found, banner, arch: archOf(found) });
+    // Test-running it is the check that catches everything at once — a 404 page
+    // saved as a .zip, a truncated download, the wrong architecture. When the
+    // binary is for a DIFFERENT Mac than this one there is nothing to run, so
+    // lipo reading the Mach-O header stands in: weaker, but it still refuses a
+    // download that is not the binary it claims to be.
+    if (!banner && !CROSS) throw new Error(`${name} downloaded but will not run on this Mac (${arch})`);
+    if (CROSS && !arch.includes(LIPO_NAME[TARGET])) {
+      throw new Error(`${name} is ${arch}, but this build is for ${TARGET} (${LIPO_NAME[TARGET]})`);
+    }
+    staged.push({ name, path: found, banner, arch });
   }
 
   mkdirSync(DEST, { recursive: true });
@@ -165,9 +190,10 @@ async function tryOne(source) {
     makeRunnable(target);
     console.log(`  ${name} -> lib/ffmpeg/${name}  ${human(statSync(target).size)}  [${arch}]`);
   }
-  console.log(`  ${staged[0].banner}`);
+  if (staged[0].banner) console.log(`  ${staged[0].banner}`);
+  else console.log(`  (not run — built for ${TARGET}, this is ${process.arch})`);
 
-  if (process.arch === "arm64" && staged.every((s) => !s.arch.includes("arm64"))) {
+  if (TARGET === "arm64" && staged.every((s) => !s.arch.includes("arm64"))) {
     console.log("\n  Note: this is an Intel build running through Rosetta 2. It works, just");
     console.log("  slower than a native one. If macOS says Rosetta is not installed, run:");
     console.log("    softwareupdate --install-rosetta --agree-to-license");
@@ -181,12 +207,16 @@ async function main() {
     return 1;
   }
 
+  console.log(`target: ${TARGET}${CROSS ? `  (cross-building on ${process.arch})` : ""}`);
+
   const already = WANTED.every((n) => existsSync(join(DEST, n)));
   if (already && !force) {
     console.log(`ffmpeg is already in ${DEST} — pass --force to replace it.`);
     for (const n of WANTED) {
       const p = join(DEST, n);
-      console.log(`  ${n}  ${human(statSync(p).size)}  [${archOf(p)}]  ${works(p) ? "ok" : "DOES NOT RUN"}`);
+      // Only claim it runs when this Mac is the one it was built for.
+      const state = CROSS ? "" : `  ${works(p) ? "ok" : "DOES NOT RUN"}`;
+      console.log(`  ${n}  ${human(statSync(p).size)}  [${archOf(p)}]${state}`);
     }
     return 0;
   }

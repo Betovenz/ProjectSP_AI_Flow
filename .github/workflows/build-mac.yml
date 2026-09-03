@@ -43,19 +43,27 @@ permissions:
 jobs:
   build:
     name: ${{ matrix.arch }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-latest      # always an Apple Silicon image; the host arch no longer matters
     timeout-minutes: 40
 
     strategy:
-      # Intel and Apple Silicon fail for unrelated reasons; one dying should not
-      # throw away the other one's 15 minutes.
+      # The two builds fail for unrelated reasons; one dying should not throw
+      # away the other one's 15 minutes.
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-14      # Apple Silicon
-            arch: arm64
-          - runner: macos-13      # Intel
-            arch: x64
+        # BOTH builds run on an Apple Silicon runner. The Intel one is a
+        # cross-build, and it has to be: GitHub retired the Intel image, so a job
+        # asking for `macos-13` is not slow, it is unrunnable — it sits at
+        # "Waiting for a runner to pick up this job" until the 24-hour queue
+        # limit kills it, and timeout-minutes cannot save it because that clock
+        # only starts once a runner picks the job up.
+        #
+        # Nothing in this build compiles, which is what makes the cross-build
+        # honest rather than a workaround: `npm_config_arch` tells Electron's
+        # installer which prebuilt runtime to download, and the build script
+        # unpacks that runtime and copies our .js in beside it. The Mach-O
+        # binaries are Electron's own, shipped exactly as they came.
+        arch: [arm64, x64]
 
     defaults:
       run:
@@ -72,15 +80,27 @@ jobs:
       # `npm ci` is the right call when the lockfile matches, but this lockfile is
       # written on Windows and electron's postinstall pulls a per-platform binary,
       # so a mismatch here is expected rather than exceptional.
+      # npm_config_arch is what Electron's postinstall reads to decide which
+      # prebuilt runtime to download. It is the whole of the cross-build.
       - name: Install dependencies
+        env:
+          npm_config_arch: ${{ matrix.arch }}
         run: npm ci || npm install
 
-      - name: Check the runner really is ${{ matrix.arch }}
+      # Verify it rather than trust it. A typo in the env var name costs nothing
+      # at install time and produces an arm64 bundle labelled x64 — a mistake
+      # that only ever surfaces on somebody else's Intel Mac, days later.
+      - name: Confirm the runtime really is ${{ matrix.arch }}
         run: |
-          echo "runner arch : $(uname -m)"
-          echo "node arch   : $(node -p 'process.arch')"
+          echo "runner   : $(uname -m)"
           test -d node_modules/electron/dist/Electron.app \
             || { echo "::error::npm install did not produce Electron.app"; exit 1; }
+          got=$(lipo -archs node_modules/electron/dist/Electron.app/Contents/MacOS/Electron)
+          echo "electron : $got"
+          case "${{ matrix.arch }}:$got" in
+            arm64:*arm64*|x64:*x86_64*) ;;
+            *) echo "::error::npm_config_arch did not take — wanted ${{ matrix.arch }}, got $got"; exit 1 ;;
+          esac
 
       # Optional and allowed to fail: the static-build hosts are somebody's
       # personal server, and a flaky download must not cost the whole run. When
@@ -90,7 +110,7 @@ jobs:
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.include_ffmpeg }}
         continue-on-error: true
         id: ffmpeg
-        run: node mac/tools/get-ffmpeg-mac.mjs
+        run: node mac/tools/get-ffmpeg-mac.mjs --arch=${{ matrix.arch }}
 
       # The .command wrapper is for humans — it ends in a "press Enter" pause and
       # exists to set up a login shell's PATH. In CI the underlying scripts are
@@ -104,7 +124,7 @@ jobs:
           for f in mac/app/main-mac.js mac/tools/*.mjs; do node --check "$f"; done
 
       - name: Build
-        run: node mac/tools/build-portable-mac.mjs
+        run: node mac/tools/build-portable-mac.mjs --target-arch=${{ matrix.arch }}
 
       - name: Verify the signature
         run: |
