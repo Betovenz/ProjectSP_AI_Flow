@@ -38,20 +38,40 @@ const WANTED = ["ffmpeg", "ffprobe"];
 // noted after the install so nobody is guessing about why it is slower than
 // expected. osxexperts publishes native arm64 builds but at version-pinned URLs
 // that move with every release, so they are tried first and allowed to 404.
-const ARM_FIRST = [
-  {
-    name: "osxexperts arm64 (ffmpeg 7.1)",
-    arch: "arm64",
-    ffmpeg: "https://www.osxexperts.net/ffmpeg711arm.zip",
-    ffprobe: "https://www.osxexperts.net/ffprobe711arm.zip",
-  },
-  {
-    name: "osxexperts arm64 (ffmpeg 7.0)",
-    arch: "arm64",
-    ffmpeg: "https://www.osxexperts.net/ffmpeg7arm.zip",
-    ffprobe: "https://www.osxexperts.net/ffprobe7arm.zip",
-  },
-];
+// osxexperts publishes a NATIVE build for both architectures, so each target
+// gets its own list and evermeet is the shared fallback underneath. Leaving x64
+// with evermeet as its only source is what broke the Intel CI build: one flaky
+// personal server, no second chance, and the download step is the one step
+// allowed to fail — so it failed quietly and the Intel bundle shipped without
+// ffmpeg while the arm64 one beside it had it.
+//
+// The URLs carry a version number that moves with every release. Older ones stay
+// up (7.1.1 still serves), so a list that ages is worth more than a clever guess
+// at the current filename, and a 404 only costs the next entry in the list.
+const OSXEXPERTS = {
+  arm64: [
+    {
+      name: "osxexperts arm64 (ffmpeg 9)",
+      arch: "arm64",
+      ffmpeg: "https://www.osxexperts.net/ffmpeg9arm.zip",
+      ffprobe: "https://www.osxexperts.net/ffprobe9arm.zip",
+    },
+    {
+      name: "osxexperts arm64 (ffmpeg 7.1.1)",
+      arch: "arm64",
+      ffmpeg: "https://www.osxexperts.net/ffmpeg711arm.zip",
+      ffprobe: "https://www.osxexperts.net/ffprobe711arm.zip",
+    },
+  ],
+  x64: [
+    {
+      name: "osxexperts Intel (ffmpeg 8.0)",
+      arch: "x86_64",
+      ffmpeg: "https://www.osxexperts.net/ffmpeg80intel.zip",
+      ffprobe: "https://www.osxexperts.net/ffprobe80intel.zip",
+    },
+  ],
+};
 
 const EVERMEET = {
   name: "evermeet.cx (x86_64)",
@@ -76,7 +96,7 @@ const CROSS = TARGET !== process.arch;
 /** node's name for an architecture -> lipo's name for the same one. */
 const LIPO_NAME = { arm64: "arm64", x64: "x86_64" };
 
-const SOURCES = TARGET === "arm64" ? [...ARM_FIRST, EVERMEET] : [EVERMEET];
+const SOURCES = [...OSXEXPERTS[TARGET], EVERMEET];
 
 const force = process.argv.includes("--force");
 

@@ -126,6 +126,36 @@ jobs:
       - name: Build
         run: node mac/tools/build-portable-mac.mjs --target-arch=${{ matrix.arch }}
 
+      # A green tick on a hollow folder is worse than a red one: nothing warns
+      # anybody, and the mistake surfaces as "it will not open" on somebody
+      # else's Mac. Electron's runtime alone is ~220 MB unpacked, so a bundle
+      # that fits in less than 150 has no runtime in it, whatever the build
+      # script printed on its way past.
+      - name: Sanity-check the size
+        id: size
+        run: |
+          app="dist/GenClipStudio-mac/GenClip Studio.app"
+          mb=$(du -sm "$app" | cut -f1)
+          echo "bundle: ${mb} MB"
+          echo "app_mb=$mb" >> "$GITHUB_OUTPUT"
+
+          # Report what is IN the bundle, not what the download step's exit code
+          # implied. The two came apart once already: arm64 shipped ffmpeg, x64
+          # did not, and both jobs showed a green tick.
+          ff="$app/Contents/Resources/app/lib/ffmpeg/ffmpeg"
+          if [ -x "$ff" ]; then
+            echo "ffmpeg=$(lipo -archs "$ff")" >> "$GITHUB_OUTPUT"
+            echo "ffmpeg: $(lipo -archs "$ff")"
+          else
+            echo "ffmpeg=none" >> "$GITHUB_OUTPUT"
+            echo "ffmpeg: not bundled"
+          fi
+          [ "$mb" -ge 150 ] || {
+            echo "::error::bundle is only ${mb} MB — the Electron runtime never landed"
+            exit 1
+          }
+          du -sh "dist/GenClipStudio-mac"/* | sort -h
+
       - name: Verify the signature
         run: |
           cd "dist/GenClipStudio-mac"
@@ -145,7 +175,15 @@ jobs:
           cd dist
           ditto -c -k --sequesterRsrc --keepParent \
             "GenClipStudio-mac" "GenClipStudio-mac-${{ matrix.arch }}.zip"
-          ls -lh "GenClipStudio-mac-${{ matrix.arch }}.zip"
+          zip_mb=$(du -sm "GenClipStudio-mac-${{ matrix.arch }}.zip" | cut -f1)
+          echo "zip: ${zip_mb} MB"
+          echo "ZIP_MB=$zip_mb" >> "$GITHUB_ENV"
+          # Electron compresses to roughly 90-110 MB. Well under that means the
+          # archive is a shell — the exact failure ditto is here to prevent.
+          [ "$zip_mb" -ge 50 ] || {
+            echo "::error::zip is only ${zip_mb} MB — nothing real got packed"
+            exit 1
+          }
 
       - uses: actions/upload-artifact@v4
         with:
@@ -160,11 +198,13 @@ jobs:
           {
             echo "## GenClip Studio — macOS ${{ matrix.arch }}"
             echo
-            if [ "${{ steps.ffmpeg.outcome }}" = "success" ]; then
-              echo "- ffmpeg: ใส่มาให้แล้ว"
-            else
-              echo "- ffmpeg: **ไม่ได้ใส่มา** — บนเครื่อง Mac ให้รัน \`brew install ffmpeg\` หรือ \`./mac/get-ffmpeg-mac.command\`"
-            fi
+            # The number that says whether this run built anything, printed where
+            # it is read rather than buried in a step log.
+            echo "- ขนาด: .app ${{ steps.size.outputs.app_mb || '?' }} MB · zip ${ZIP_MB:-?} MB"
+            case "${{ steps.size.outputs.ffmpeg }}" in
+              none|"") echo "- ffmpeg: **ไม่ได้ใส่มา** — บนเครื่อง Mac ให้รัน \`brew install ffmpeg\` ไม่งั้นต่อวิดีโอไม่ได้" ;;
+              *) echo "- ffmpeg: ใส่มาให้แล้ว (${{ steps.size.outputs.ffmpeg }})" ;;
+            esac
             echo "- ลายเซ็น: ad-hoc (ไม่ใช่ Developer ID) ครั้งแรกต้องคลิกขวา > Open"
             echo
             echo '### โหลดมาแล้วทำยังไง'
