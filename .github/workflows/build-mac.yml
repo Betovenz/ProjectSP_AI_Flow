@@ -70,9 +70,9 @@ jobs:
         shell: bash
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 20        # package.json engines: >=20
           cache: npm
@@ -110,7 +110,26 @@ jobs:
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.include_ffmpeg }}
         continue-on-error: true
         id: ffmpeg
-        run: node mac/tools/get-ffmpeg-mac.mjs --arch=${{ matrix.arch }}
+        run: |
+          node mac/tools/get-ffmpeg-mac.mjs --arch=${{ matrix.arch }} 2>&1 \
+            | tee "$RUNNER_TEMP/ffmpeg.log"
+
+      # continue-on-error is what keeps a flaky download from costing the whole
+      # run, but it also buys silence: the step collapses to a red tick with the
+      # reason folded away inside it, and the summary above only ever said
+      # "ไม่ได้ใส่มา" without saying why. Put the tail of the log where it is
+      # already being read.
+      - name: Say why ffmpeg failed
+        if: always() && steps.ffmpeg.outcome == 'failure'
+        run: |
+          {
+            echo "<details><summary>ffmpeg ${{ matrix.arch }} — โหลดไม่สำเร็จ</summary>"
+            echo
+            echo '```'
+            tail -30 "$RUNNER_TEMP/ffmpeg.log" 2>/dev/null || echo "(no log — the step died before writing one)"
+            echo '```'
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # The .command wrapper is for humans — it ends in a "press Enter" pause and
       # exists to set up a login shell's PATH. In CI the underlying scripts are
@@ -185,7 +204,7 @@ jobs:
             exit 1
           }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: GenClipStudio-mac-${{ matrix.arch }}
           path: dist/GenClipStudio-mac-${{ matrix.arch }}.zip
