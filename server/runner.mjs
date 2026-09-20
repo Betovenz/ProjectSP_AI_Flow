@@ -17,19 +17,26 @@
 // (LANE_STARTUP_STAGGER_MS defaults to 0) — each lane keeps its own inter-job gap
 // once running, same as before. Each JOB also gets its own fresh Flow project (not
 // reused across jobs even within one lane) — ref1's projects are one-per-video too,
-// recoverable via `scene.recovery.flowProjectId`. Concurrency above 1 also restricts
-// which models are selectable at all (server.mjs's handleJobSubmit, shared/
-// catalog.mjs's CONCURRENT_SAFE_MODELS) — that restriction is GenClip's own call,
-// not ref1's — ref1 doesn't restrict models under concurrency at all.
+// recoverable via `scene.recovery.flowProjectId`. Every model may run at any
+// concurrency; the model allow-list that used to gate this was GenClip's own guess
+// and was removed on the operator's instruction (shared/catalog.mjs).
 
-import { join } from "node:path";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { basename, join } from "node:path";
 import { ACTION, JOB } from "../shared/protocol.mjs";
-import { videoModel, DEFAULT_IMAGE_MODEL, DEFAULT_TEXT_MODE, MAX_CONCURRENCY } from "../shared/catalog.mjs";
-import { buildPrompt } from "../shared/prompt.mjs";
+import {
+  videoModel, DEFAULT_VIDEO_MODEL, DEFAULT_IMAGE_MODEL, DEFAULT_TEXT_MODE, MAX_CONCURRENCY, characterMode,
+  sceneMode, MAX_EXTENDED_SCENES, extendedModelFor,
+} from "../shared/catalog.mjs";
+import { buildPrompt, buildCharacterPrompt, resolveSceneVideoPrompt, promptSetsFrom } from "../shared/prompt.mjs";
 import * as store from "./store.mjs";
 import * as ext from "./ext-link.mjs";
 import * as flow from "./flow-client.mjs";
-import { orderPaths, downloadToFile, writeConnectLog, mediaUrlFor } from "./media-store.mjs";
+import { orderPaths, downloadToFile, writeConnectLog, readConnectLog, mediaUrlFor, sourceOf, MEDIA_DIR } from "./media-store.mjs";
+import { ffmpegPath, ffprobePath, run as runTool, inspect } from "./ffmpeg.mjs";
+// The same per-clip normalise + concat the merge page runs on review footage
+// every day — reused, not re-written, so there is ONE filter recipe to debug.
+import { normaliseShot, concatShots } from "./merge-runner.mjs";
 
 const GAP_BETWEEN_JOBS_MS = Number(process.env.GENCLIP_JOB_GAP_MS || 8000);
 // 0 by default — ref1 fires every concurrent slot immediately with no ramp-up (see
@@ -51,7 +58,11 @@ const LANE_STARTUP_STAGGER_MS = Number(process.env.GENCLIP_LANE_STAGGER_MS || 0)
 // actually-finished run still reports "หยุดคิวแล้ว" in a reasonable time.
 const LANE_IDLE_TIMEOUT_MS = Number(process.env.GENCLIP_LANE_IDLE_MS || 20_000);
 const LANE_IDLE_POLL_MS = 1_000;
-const POLL_INTERVAL_MS = 6000;
+// 6s stays the default: a Flow clip takes minutes, so polling faster only adds
+// requests to the account that produced "unusual activity" errors in the first
+// place. Overridable purely so tools/check-runner-robust.mjs can drive a whole job
+// through the poll loop without spending 6s per scene doing nothing.
+const POLL_INTERVAL_MS = Number(process.env.GENCLIP_POLL_MS || 6000);
 const POLL_TIMEOUT_MS = 12 * 60 * 1000;   // a Flow clip can legitimately take minutes
 
 // Each LANE gets its own Flow project, created once per lane and reused for every
@@ -59,24 +70,273 @@ const POLL_TIMEOUT_MS = 12 * 60 * 1000;   // a Flow clip can legitimately take m
 // one per job would litter the account) — NOT one project shared across all lanes.
 // With `concurrency` lanes starting staggered, this means up to `concurrency`
 // projects come into existence in parallel as the queue ramps up, one per lane,
-// instead of every lane serializing on a single shared createProject() call.
+// instead of every lane serializing on a single shared room-creation call.
 // testGenerateImage() (the Setting-Prompt preview button) is a one-off outside the
-// lane system, so it keeps its own small separate cache below.
-const testImageProjectCache = { projectId: null };
+// lane system, so it keeps its own small separate cache below. The room is
+// named after the product, so a test on a different product opens a new one.
+const testImageProjectCache = { projectId: null, roomTitle: "" };
 
-// flow.concatenateVideos() can hand back the merged clip as a `data:video/mp4;
-// base64,...` URI instead of a hosted URL (Flow's own inline-encode fallback when
-// it doesn't return one) — that's tens of MEGABYTES of base64 text. downloadToFile()
-// needs the real value to actually save the file, but nothing downstream should
-// ever PERSIST it: it's already on disk (finalVideoPath/finalVideoUrl), so the
-// remote videoUrl is only kept around as a fallback reference. Storing the raw
-// data: URI instead — in the job record, in History (server/store.mjs's
-// recordHistory), and in the "job.done" log line's meta — bloated
-// data/genclip.json to 100+MB (every write re-serializes the WHOLE db) and
-// crashed the bridge outright with a JS heap OOM. Strip it at every point that
-// persists rather than just downloads.
+// No URL that reaches a persisted field may be a `data:` URI. The guard was
+// written when the multi-scene merge still went through flow.concatenateVideos(),
+// which could hand the merged clip back as `data:video/mp4;base64,...` (Flow's own
+// inline-encode fallback) — tens of MEGABYTES of base64 text. Storing that raw in
+// the job record, in History (server/store.mjs's recordHistory) and in the
+// "job.done" log line's meta bloated data/genclip.json to 100+MB (every write
+// re-serializes the WHOLE db) and crashed the bridge with a JS heap OOM.
+//
+// That merge is gone from this file (mergeSceneVideos() joins the scene files on
+// disk with ffmpeg, and a merged video now has NO remote URL at all), so today
+// nothing on this path produces a data: URI. The guard stays on every persisted
+// URL anyway: it costs one string test, and the bug it stops is a crash of the
+// whole bridge, which is not a thing to make depend on nobody ever adding an
+// inline-encode fallback to a scene URL.
 function sanitizeStoredUrl(url) {
   return typeof url === "string" && url.startsWith("data:") ? "" : url;
+}
+
+/** The per-scene rows a running job publishes to the UI. One definition because
+ *  there are three writers (the separate loop, the extended chain's first scene,
+ *  and each extended hop) and a field added to one of them only would show a job
+ *  whose scene list changed shape halfway through. `mediaName` is deliberately not
+ *  among them — it is checkpointed separately, by checkpointSubmittedMedia().
+ *  `imageFile`/`videoFile` are the LOCAL copies persistScene() made the moment the
+ *  scene finished — "" until then, and "" for good if that download failed (the
+ *  URL beside it is what a later recovery starts from). */
+function sceneRows(scenes) {
+  return scenes.map(({ index, imageUrl, videoUrl, imageFile = "", videoFile = "" }) => ({
+    index, imageUrl, videoUrl, imageFile, videoFile,
+  }));
+}
+
+/** ยกเลิก during a download or an encode surfaces as fetch's AbortError ("This
+ *  operation was aborted") or ffmpeg's own message — neither of which matches
+ *  the /cancelled/ test runLane() files a job under CANCELLED by. Every catch on
+ *  the local-file path rethrows through this so a cancel is recorded as one. */
+function asCancelled(err, signal) {
+  return signal?.aborted ? new Error("cancelled by user") : err;
+}
+
+// ---- scene files on disk, and the local merge ----
+//
+// Every clip a job pays for goes to disk THE MOMENT its URL arrives, and a
+// multi-scene job is joined with the bundled ffmpeg — NOT with Flow's
+// runVideoFxConcatenation. Two real jobs decided this. That Flow operation failed
+// 4 times out of 4 across them (59s, then 109s + 89s + 61s of waiting, the last
+// run ending in HTTP 500 `{"status":"INTERNAL","message":"Internal error
+// encountered."}` after 4m20s), and because the scene files used to be downloaded
+// only AFTER the concat, the job that died there left NOTHING on disk for two
+// clips that had been generated and billed — the operator recovered them by hand
+// from CDN links that expire. The same two clips joined locally took 10 seconds
+// (15.0s h264/aac 720x1280). So: download first, merge on this machine, and keep
+// the remote URL only as a fallback reference.
+
+/** The ffmpeg readiness check. Run BEFORE any Flow call on a multi-scene job: a
+ *  missing lib/ffmpeg/ found out at the merge is three paid scenes that cannot be
+ *  joined, found out here it is a job that failed for free. Both tools are needed
+ *  — inspect() is ffprobe — and the check is a real spawn rather than
+ *  existsSync(ffmpegPath()), because ffmpegPath() falls through to a bare "ffmpeg"
+ *  on PATH that only a spawn can tell is absent. Not cached across jobs: two
+ *  `-version` spawns cost well under a second against a job that takes minutes,
+ *  and a cache would let a binary removed mid-batch fail the NEXT job at its
+ *  merge, after its scenes were paid for. Exported for tools/check-localmerge.mjs. */
+export async function ensureLocalMergeTools(sceneCount, signal) {
+  for (const [bin, name] of [[ffmpegPath(), "ffmpeg"], [ffprobePath(), "ffprobe"]]) {
+    try {
+      await runTool(bin, ["-version"], { label: `${name} -version`, signal });
+    } catch (err) {
+      if (signal?.aborted) throw asCancelled(err, signal);
+      throw new Error(`งานนี้มี ${sceneCount} ฉาก ต้องใช้ ${name} รวมคลิปในเครื่อง แต่เรียกใช้ไม่ได้ — `
+        + "รัน `npm run get-ffmpeg` (หรือใส่ ffmpeg/ffprobe ไว้ใน lib/ffmpeg/) แล้วรันงานนี้ใหม่ "
+        + `ยังไม่ได้เจนฉากใด จึงไม่เสียเครดิต · ${err.message}`);
+    }
+  }
+}
+
+/**
+ * Save one finished scene's image and clip beside the order's other files, and
+ * record the paths on the scene row (`imageFile`/`videoFile`).
+ *
+ * A download that fails is a WARNING and the job goes on — the URL stays on the
+ * job record, so the file can still be fetched later — but it is not forgotten:
+ * mergeSceneVideos() refuses to run with a scene file missing and names it, so
+ * a lost download surfaces there as "ฉาก 2 ไม่อยู่ในเครื่อง" and never as a
+ * silently shorter video.
+ *
+ * A single-scene job's clip IS its final video, saved by runJob under the final
+ * name — no per-scene copy, or the same bytes would sit on disk twice (web/app.js's
+ * merge clip pool counts on one file per single-scene job).
+ */
+async function persistScene({ job, orderNumber, paths, scene, sceneCount, signal }) {
+  const n = scene.index + 1;
+  if (scene.imageUrl) {
+    const dest = join(paths.imagesDir, `${orderNumber}-scene-${n}.jpg`);
+    try { await downloadToFile(scene.imageUrl, dest, signal); scene.imageFile = dest; }
+    catch (err) {
+      if (signal?.aborted) throw asCancelled(err, signal);
+      store.log(`${job.title}: บันทึกรูปฉาก ${n} ไม่สำเร็จ (ลิงก์ยังอยู่ในงาน): ${err.message}`, "warn");
+    }
+  }
+  if (sceneCount > 1 && scene.videoUrl) {
+    const dest = join(paths.videoDir, `${orderNumber}-scene-${n}.mp4`);
+    try {
+      await downloadToFile(scene.videoUrl, dest, signal);
+      scene.videoFile = dest;
+      store.log(`${job.title}: บันทึกคลิปฉาก ${n} ลงเครื่องแล้ว — ${basename(dest)}`);
+    } catch (err) {
+      if (signal?.aborted) throw asCancelled(err, signal);
+      store.log(`${job.title}: บันทึกคลิปฉาก ${n} ไม่สำเร็จ (ลิงก์ยังอยู่ในงาน จะกู้ทีหลังได้): ${err.message}`, "warn");
+    }
+  }
+}
+
+/**
+ * Join a job's scene files, in scene order, into `finalVideoPath`.
+ *
+ * Refuses — by scene number — if any scene has no file on disk. The alternative,
+ * joining whatever is there, produces a video that plays and is simply missing
+ * a scene the operator paid for, which nobody notices until it is posted.
+ *
+ * Every clip is normalised first (merge-runner's normaliseShot: one resolution,
+ * one framerate, H.264 + AAC at one sample rate) and only then concatenated
+ * (concatShots: stream-copy, re-encode fallback). Flow's clips measured 720x1280
+ * 24fps every time so far, but an extend hop is 7s where a first scene is 8s,
+ * nothing guarantees the framerate stays put, and a concat of mismatched inputs
+ * does not fail — it plays the first clip and freezes. The output shape follows
+ * scene 1 (the clip every hop continues from), with `fallbackPreset` for a file
+ * ffprobe cannot size.
+ *
+ * `signal` reaches every ffprobe/ffmpeg spawn, so ยกเลิก kills the encode
+ * instead of leaving it to finish for nobody. The work dir is removed on every
+ * exit path; the scene files themselves are never touched.
+ *
+ * Exported for tools/check-localmerge.mjs, which drives it against real ffmpeg.
+ */
+export async function mergeSceneVideos({ label, scenes, finalVideoPath, workDir, fallbackPreset, signal, onProgress = () => {} }) {
+  const ordered = [...scenes].sort((a, b) => a.index - b.index);
+  const missing = ordered.filter((s) => !s.videoFile || !existsSync(s.videoFile)).map((s) => s.index + 1);
+  if (missing.length) {
+    throw new Error(`${label}: รวมคลิปไม่ได้ — ไฟล์ฉาก ${missing.join(", ")} ไม่อยู่ในเครื่อง `
+      + "(ดาวน์โหลดไม่สำเร็จ) ลิงก์ของฉากยังอยู่ในงาน กู้ไฟล์จากลิงก์ก่อนแล้วค่อยรวมใหม่");
+  }
+  if (signal?.aborted) throw new Error("cancelled by user");
+
+  mkdirSync(workDir, { recursive: true });
+  try {
+    const infos = [];
+    for (const s of ordered) {
+      const info = await inspect(s.videoFile, signal);
+      if (!info.hasVideo || !(info.duration > 0)) {
+        throw new Error(`${label}: ไฟล์ฉาก ${s.index + 1} ไม่ใช่วิดีโอที่อ่านได้ (${basename(s.videoFile)})`);
+      }
+      infos.push(info);
+    }
+    const first = infos[0];
+    const preset = {
+      w: first.width || fallbackPreset.w, h: first.height || fallbackPreset.h, fps: first.fps || fallbackPreset.fps,
+    };
+
+    const shots = [];
+    let total = 0;
+    for (let i = 0; i < ordered.length; i += 1) {
+      if (signal?.aborted) throw new Error("cancelled by user");
+      const info = infos[i];
+      // The clip's own length, to the millisecond: tpad+trim inside normaliseShot
+      // then neither pad nor cut it, and a 7s hop stays 7s.
+      const seconds = Math.round(info.duration * 1000) / 1000;
+      const dest = join(workDir, `scene-${String(ordered[i].index + 1).padStart(2, "0")}.mp4`);
+      store.log(`${label}: normalise ฉาก ${ordered[i].index + 1}/${ordered.length} `
+        + `(${seconds.toFixed(1)}s ${info.width}x${info.height}@${info.fps}${info.hasAudio ? "" : " ไม่มีเสียง"})`, "debug");
+      // keepAudio: the scene's audio is the generated speech. A silent clip
+      // (hasAudio false) takes merge-runner's synthesised silence instead so the
+      // concat still sees one audio track per input.
+      await normaliseShot({
+        src: info.file, dest, startSeconds: 0, seconds, preset, keepAudio: info.hasAudio,
+      }, signal);
+      shots.push(dest);
+      total += seconds;
+    }
+
+    store.log(`${label}: รวม ${shots.length} ฉากด้วย ffmpeg ในเครื่อง (${preset.w}x${preset.h}@${preset.fps}, ${total.toFixed(1)}s)`);
+    await concatShots(shots, finalVideoPath, preset, total, signal, onProgress);
+    if (!existsSync(finalVideoPath)) throw new Error(`${label}: ffmpeg จบแล้วแต่ไม่มีไฟล์ ${basename(finalVideoPath)}`);
+    return { seconds: total, preset, sceneCount: shots.length };
+  } catch (err) {
+    throw asCancelled(err, signal);
+  } finally {
+    try { rmSync(workDir, { recursive: true, force: true }); } catch { /* best effort */ }
+  }
+}
+
+/**
+ * Record a SUBMITTED clip on the job before anything waits on it.
+ *
+ * The moment flow.submitR2VDetailed()/startVideoFromImageDetailed(), or the
+ * extension's ACTION.FLOW_EXTEND_SUBMIT, hands back a `mediaName`/`mediaId`,
+ * Flow has accepted the generation and the operator's credits are
+ * already spent — the clip will finish whether or not this process is still here
+ * to poll for it. Until this existed the runner went straight into pollUntilDone()
+ * and the only copy of that `mediaName` lived in a local variable: close the app,
+ * lose power, or hit the OOM crash the data: URI bloat used to cause, and the paid
+ * clip became unfindable. `projectId` is stored with it because pollStatus() takes
+ * both, and the room can change under a job (openNewFlowRoom) — the name alone is
+ * not enough to go back and fetch it.
+ *
+ * Append-only, including for a re-submitted scene: the abandoned submission was
+ * paid for too, and dropping its row to keep the list tidy throws away the only
+ * pointer to a clip that Flow will still deliver. Read the LAST row for a scene
+ * to get the current one.
+ *
+ * flushNow() rather than the usual 250ms-debounced write: this is the one record
+ * whose entire purpose is surviving the next tick, and a crash inside the debounce
+ * window is exactly the crash it is for. It costs one db serialization per
+ * submitted clip (a handful per job), not one per poll tick.
+ */
+function checkpointSubmittedMedia(job, { sceneIndex, projectId, mediaName, kind = "scene" }) {
+  if (!mediaName) return;
+  const fresh = store.job(job.id);
+  const previous = Array.isArray(fresh?.mediaCheckpoints) ? fresh.mediaCheckpoints : [];
+  store.updateJob(job.id, {
+    mediaCheckpoints: [...previous, { sceneIndex, kind, projectId, mediaName, submittedAt: Date.now() }],
+  });
+  store.flushNow();
+  store.log(`${job.title || job.id}: checkpoint scene ${sceneIndex + 1} -> ${mediaName} (${projectId})`, "debug");
+}
+
+/**
+ * A per-job, per-scene seed instead of flow-client's `Math.floor(Math.random() *
+ * 1_000_000)`, so re-running an order number reproduces the same generation while
+ * debugging ("it came out wrong for TTK-000412") instead of a new roll every time.
+ * Derived (FNV-1a over orderNumber + scene + kind) rather than stored, so it needs
+ * no new job field and an old job re-run later still lands on its own seed.
+ *
+ * flow-client.mjs now honours what it is handed — generateImage(),
+ * submitR2VDetailed() and startVideoFromImageDetailed() all take `seed =
+ * randomSeed()` (server/flow-client.mjs:246, :327, :364) and put that value on the
+ * wire — so every call below that passes one really is reproducible.
+ *
+ * NOTE: the "ต่อเนื่อง (Extended)" hops are the ONE path that is not, and cannot be
+ * made so from here. Their submit is the page-side Boq RPC `fZytfe`, and the
+ * captured request has no seed slot anywhere in it: extension/src/background.js
+ * says so in as many words and DROPS any `seed` handed to it. So the extend hops
+ * below deliberately compute none — sending one would only make the code look
+ * reproducible while Flow rolled its own. Re-running an order number reproduces
+ * scene 1 exactly; every continuation after it is a fresh roll until someone
+ * captures an Extend request made with a fixed seed.
+ */
+/** The order number a job is filed under. One definition, because it is both the
+ *  media folder name and the seed input — two different fallbacks for a job queued
+ *  before order numbers existed would file it in one place and seed it as another. */
+function orderNumberOf(job) {
+  return job.orderNumber || `LEGACY-${job.id}`;
+}
+
+export function seedForJob(orderNumber, sceneIndex = 0, kind = "video") {
+  let h = 0x811c9dc5;
+  for (const ch of `${orderNumber}|${sceneIndex}|${kind}`) {
+    h ^= ch.charCodeAt(0);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h % 1_000_000;
 }
 
 /** Forward flow-client's per-request trace to the bridge log — same shape/levels
@@ -108,9 +368,62 @@ export function classifyFlowError(message = "") {
   return null;
 }
 
-async function mintCaptcha(action, signal) {
-  const { token } = await ext.command(ACTION.FLOW_MINT_CAPTCHA, { action }, 30_000, signal);
-  return token;
+// 90s, not 30s. The extension waits up to 20s for Flow's lazily-loaded
+// grecaptcha and retries once, so a genuine mint can legitimately take ~42s. At
+// 30s the bridge gave up first and reported "extension ไม่ตอบ", which hides the
+// real answer — the extension's own error names the page it failed on.
+const MINT_TIMEOUT_MS = 90_000;
+
+// Room creation opens/parks a Flow tab first, which can include a 15s warm-up and
+// a page load, so it needs more than the default. Measured at well under a second
+// once the tab is up (ref1: 10 rooms in 0.6-0.9s); this budget is for the tab.
+const ROOM_TIMEOUT_MS = 90_000;
+
+// 120s, and it is the largest of the three for a reason: this command does strictly
+// MORE than room creation before it makes its request. ensureFlowProjectTab() may
+// open/revive a Flow tab (the same up-to-15s warm-up plus a page load that
+// ROOM_TIMEOUT_MS's 90s is sized for), then navigate it to /project/<id> and wait up
+// to a further 15s for that load, and only then does the fZytfe POST go out. A
+// budget equal to the room's would fail on the first cold tab, and a lost hop costs
+// the whole chain after it — each hop is generated from the previous clip and
+// nothing else can recreate it.
+const VIDEO_SUBMIT_TIMEOUT_MS = 120_000;
+const EXTEND_SUBMIT_TIMEOUT_MS = 120_000;
+
+// Minting is SERIALIZED across the whole process, one request at a time.
+//
+// There is one Flow tab and one `grecaptcha` object in it, and a mint is
+// `grecaptcha.enterprise.execute()` inside that single page — N lanes minting at
+// once are N calls queueing on the same page anyway, except the bridge no longer
+// knows how long any of them has really been waiting, and the same pile-up that
+// produced "คำสั่ง flow.harvestCookies หมดเวลา (30s)" for the cookie harvest
+// applies here (see the shared-session cache below: that fixed the harvest by
+// sharing one result; a captcha token can't be shared — it is single-use and
+// action-scoped — so this one is fixed by queueing instead).
+//
+// The queue holds only the ORDER of the calls; MINT_TIMEOUT_MS starts when a
+// request actually reaches the extension, not when it joins the queue, so a lane
+// waiting its turn can never be failed by someone else's slow mint.
+let mintQueue = Promise.resolve();
+
+// `projectId` is not decoration: Flow only loads reCAPTCHA once the tab is inside
+// a project, so the extension needs somewhere to go. Every caller already has one
+// — the session opens a project before it does anything else.
+function mintCaptcha(action, signal, projectId = "") {
+  const run = async () => {
+    // Checked at the FRONT of the queue, not when queued: a job cancelled while
+    // its mint was still waiting behind three others must not spend a round trip
+    // on a token nobody will use.
+    if (signal?.aborted) throw new Error("cancelled by user");
+    const { token } = await ext.command(ACTION.FLOW_MINT_CAPTCHA, { action, projectId }, MINT_TIMEOUT_MS, signal);
+    if (!token) throw new Error("ไม่ได้ reCAPTCHA token กลับมาจาก extension");
+    return token;
+  };
+  // Same handler for both settle paths, and the chain is advanced by a swallowed
+  // copy: one failed mint must not reject every mint queued behind it.
+  const next = mintQueue.then(run, run);
+  mintQueue = next.then(() => {}, () => {});
+  return next;
 }
 
 /** Run `attempt(captchaToken)` with a freshly-minted captcha; on a captcha- or
@@ -120,11 +433,14 @@ async function mintCaptcha(action, signal) {
  *  accessToken is captured in the caller's closure — retrying here would just fail
  *  the same way again) — it drops the shared Flow session cache below so the NEXT
  *  job re-harvests instead of every remaining job repeating the same dead token. */
-async function withFlowErrorModel(captchaAction, attempt, label, signal) {
-  let captcha = await mintCaptcha(captchaAction, signal);
+async function withFlowErrorModel(captchaAction, attempt, label, signal, projectId = "") {
+  let captcha = await mintCaptcha(captchaAction, signal, projectId);
   try {
     return await attempt(captcha);
   } catch (err) {
+    // Flow has already made an account-risk decision. A fresh token or another
+    // room does not undo it; repeated submits only amplify the unusual activity.
+    if (/PUBLIC_ERROR_UNUSUAL_ACTIVITY|USER_QUOTA_REACHED/i.test(err.message)) throw err;
     const cls = classifyFlowError(err.message);
     if (cls === "session") {
       invalidateSharedFlowSession();
@@ -134,7 +450,7 @@ async function withFlowErrorModel(captchaAction, attempt, label, signal) {
     if (!cls) throw err;
     if (cls === "captcha") {
       store.log(`${label}: captcha/unusual-activity - minting a fresh captcha and retrying once`, "warn");
-      captcha = await mintCaptcha(captchaAction, signal);
+      captcha = await mintCaptcha(captchaAction, signal, projectId);
     } else {
       store.log(`${label}: rate limited - waiting 1s and retrying once`, "warn");
       await sleep(1000, signal);
@@ -143,7 +459,8 @@ async function withFlowErrorModel(captchaAction, attempt, label, signal) {
   }
 }
 
-/** Same retry model, for the (captcha-less) calls — poll and concat. */
+/** Same retry model, for the (captcha-less) call — the status poll. (The concat
+ *  used to be the other caller; the merge is local now, see mergeSceneVideos.) */
 async function withRateLimitRetry(attempt, label, signal) {
   try {
     return await attempt();
@@ -178,7 +495,11 @@ let sharedSession = null;    // {cookieHeader, accessToken} | null
 let sessionRefresh = null;   // in-flight Promise<{cookieHeader, accessToken}> | null
 
 async function harvestFlowSession(signal) {
-  await ext.command(ACTION.FLOW_ENSURE_TAB, {}, 60_000, signal);
+  // 90s (the spec's ensureFlowTab budget), not 60s. The extension may have to
+  // revive a tab Chrome discarded — reload, wait for the load, then let it warm
+  // up — and a caller whose timeout equals the callee's worst case fails on the
+  // first slow path instead of tolerating it.
+  await ext.command(ACTION.FLOW_ENSURE_TAB, {}, 90_000, signal);
   const { cookieHeader } = await ext.command(ACTION.FLOW_HARVEST_COOKIES, {}, 30_000, signal);
   const accessToken = await flow.getAccessToken(cookieHeader, signal);
   return { cookieHeader, accessToken };
@@ -209,16 +530,75 @@ async function getSharedFlowSession(signal) {
 // attempt-count apart; once that's exhausted it opens a brand-new Flow project and
 // re-uploads whatever artifact the next attempt needs (the product reference
 // photos, or — for I2V's video step — the already-generated start frame) into it,
-// so the job keeps going instead of failing outright. No cap on how many rooms one
-// step can open — ref1's own comment: "keeps opening new rooms and retrying for as
-// long as the run itself is alive (only an abort actually stops it)".
+// so the job keeps going instead of failing outright.
+//
+// ref1 puts NO cap on how many rooms one step may open ("keeps opening new rooms
+// and retrying for as long as the run itself is alive (only an abort actually
+// stops it)"). GenClip does, and deliberately: ref1's runs are watched from a
+// dashboard, GenClip's are left to drain overnight. A fault that is not transient
+// at all — the account out of credits, signed out for good, the model pulled from
+// the account's tier — fails every attempt in every room identically, so the
+// uncapped loop never fails the job: the lane stays occupied forever, the Queue
+// keeps showing "กำลังทำงาน", and the only thing that ends it is the operator
+// pressing หยุด. A cap turns that into a real failure with a real message, which
+// is the difference between "GenClip is stuck" and "Flow refused 50 times".
+// 5 rooms x 10 attempts is already ~8 minutes of retrying before it gives up, so
+// nothing that is genuinely transient gets cut short by it.
 const MAX_RETRIES_PER_STEP = 10;
-const STEP_RETRY_DELAY_MS = 2000;
+const MAX_ROOMS_PER_JOB = Number(process.env.GENCLIP_MAX_ROOMS || 5);
+// Env-overridable only so the room-cap path can be exercised without waiting out
+// the real 2+4+...+18s ladder per room; production default is unchanged.
+const STEP_RETRY_DELAY_MS = Number(process.env.GENCLIP_STEP_RETRY_MS || 2000);
 
-async function openNewFlowRoom(session, label, signal) {
-  const projectId = await flow.createProject(session.cookieHeader, "GenClip", signal);
+/**
+ * A new Flow room.
+ *
+ * Goes through the EXTENSION, not through the bridge: the REST endpoint the
+ * bridge used to call is gone (404), and the RPC that replaced it needs page
+ * tokens that only exist inside a loaded Flow tab. See the note where
+ * createProject used to live in server/flow-client.mjs.
+ */
+/** The Flow room is named after the product so the operator can find a job's
+ *  clips in Flow's own project list. Flow shows the name in a narrow column, so
+ *  it is trimmed; a product with no name falls back to the old fixed label. */
+export function flowRoomTitle(product) {
+  const name = String(product?.name || "").replace(/\s+/g, " ").trim();
+  return name ? name.slice(0, 80) : "GenClip";
+}
+
+async function createFlowRoom(signal, title = "GenClip") {
+  const { projectId } = await ext.command(ACTION.FLOW_ROOM_CREATE, { title }, ROOM_TIMEOUT_MS, signal);
+  if (!projectId) throw new Error("สร้างห้อง Flow ไม่สำเร็จ — extension ไม่ได้ส่ง projectId กลับมา");
+  return projectId;
+}
+
+/**
+ * The Thai failure an exhausted job reports. Built here rather than inline so the
+ * count is guaranteed to be in it: "เปิดห้องใหม่แล้วยังไม่ได้" without a number
+ * reads as one unlucky room, when what actually happened is five rooms x ten
+ * attempts — the operator needs to see that it is the account, not the room.
+ * Exported for tools/check-runner-robust.mjs.
+ */
+export function roomCapMessage(label, roomsOpened, lastError) {
+  const because = lastError?.message ? ` ครั้งล่าสุด: ${lastError.message}` : "";
+  return `${label}: เปิดห้อง Flow ใหม่ไปแล้ว ${roomsOpened} ห้อง (เพดาน ${MAX_ROOMS_PER_JOB} ห้องต่องาน) `
+    + `ลองซ้ำห้องละ ${MAX_RETRIES_PER_STEP} ครั้งแล้วยังไม่สำเร็จ — หยุดงานนี้ไว้ก่อน`
+    + `${because}`;
+}
+
+/**
+ * `session.roomsOpened` is the counter, and `session` is created fresh by
+ * ensureFlowSession() once per JOB — so the cap is per job, which is the unit the
+ * operator cancels and retries. Counting per step instead would let a 3-scene job
+ * open 3x the rooms for the same broken account.
+ */
+async function openNewFlowRoom(session, label, signal, lastError) {
+  const opened = session.roomsOpened || 0;
+  if (opened >= MAX_ROOMS_PER_JOB) throw new Error(roomCapMessage(label, opened, lastError));
+  const projectId = await createFlowRoom(signal, session.roomTitle);
   session.projectId = projectId;
-  store.log(`${label}: opened a new Flow room after exhausting retries in the old one - ${projectId}`, "warn");
+  session.roomsOpened = opened + 1;
+  store.log(`${label}: opened a new Flow room after exhausting retries in the old one (${session.roomsOpened}/${MAX_ROOMS_PER_JOB}) - ${projectId}`, "warn");
   return projectId;
 }
 
@@ -236,14 +616,16 @@ async function withRoomAutoRecovery(session, label, signal, attempt, onRoomSwitc
     try {
       return await attempt();
     } catch (err) {
-      if (signal?.aborted || /cancelled/i.test(err.message)) throw err;
+      if (signal?.aborted || /cancelled|PUBLIC_ERROR_UNUSUAL_ACTIVITY|USER_QUOTA_REACHED/i.test(err.message)) throw err;
       if (attemptsInRoom < MAX_RETRIES_PER_STEP - 1) {
         attemptsInRoom += 1;
         store.log(`${label}: failed in the same room (${attemptsInRoom}/${MAX_RETRIES_PER_STEP - 1}) - ${err.message}`, "warn");
         await sleep(STEP_RETRY_DELAY_MS * attemptsInRoom, signal);
         continue;
       }
-      await openNewFlowRoom(session, label, signal);
+      // `err` is handed on so the cap failure carries WHY every attempt failed —
+      // the cap itself is never the diagnosis, the repeated error is.
+      await openNewFlowRoom(session, label, signal, err);
       if (onRoomSwitch) await onRoomSwitch();
       attemptsInRoom = 0;
     }
@@ -400,13 +782,14 @@ async function runLane(onChange, laneIndex) {
  *  the caller owns: a fresh `{projectId: null}` per JOB (matches ref1 — one Flow
  *  project per video, not shared across jobs) or testImageProjectCache for the
  *  standalone "ทดสอบสร้างรูป" test, which is a one-off outside the job/queue system. */
-async function ensureFlowSession(projectCache, signal) {
+async function ensureFlowSession(projectCache, signal, roomTitle = "GenClip") {
   const { accessToken, cookieHeader } = await getSharedFlowSession(signal);
   if (!projectCache.projectId) {
-    projectCache.projectId = await flow.createProject(cookieHeader, "GenClip", signal);
-    store.log(`created a new Flow project: ${projectCache.projectId}`);
+    projectCache.projectId = await createFlowRoom(signal, roomTitle);
+    store.log(`created a new Flow project "${roomTitle}": ${projectCache.projectId}`);
   }
-  return { accessToken, cookieHeader, projectId: projectCache.projectId };
+  // Carried on the session so openNewFlowRoom() names a replacement room the same way.
+  return { accessToken, cookieHeader, projectId: projectCache.projectId, roomTitle };
 }
 
 async function uploadReferences(accessToken, projectId, urls, label = "", signal) {
@@ -454,8 +837,15 @@ export async function checkFlowConnection() {
       return status;
     }, (s) => `v${s.version || "?"}`);
 
-    await run("tab", "เปิด/หาแท็บ labs.google", () => ext.command(ACTION.FLOW_ENSURE_TAB, {}, 60_000),
-      (p) => (p?.hasRecaptcha ? "แท็บพร้อม + เจอ grecaptcha" : "แท็บพร้อม (ยังไม่เจอ grecaptcha)"));
+    await run("tab", "เปิด/หาแท็บ Flow", () => ext.command(ACTION.FLOW_ENSURE_TAB, {}, 60_000),
+      (p) => [
+        p?.hasRecaptcha ? "เจอ grecaptcha" : "ยังไม่เจอ grecaptcha",
+        p?.signedIn == null ? "" : (p.signedIn ? "ล็อกอินแล้ว" : "ยังไม่ล็อกอิน"),
+        p?.scripts == null ? "" : `recaptcha script ${p.scripts} ตัว`,
+        p?.ready ? `readyState=${p.ready}` : "",
+        p?.href || p?.url || "",
+        p?.probeError ? `probe: ${p.probeError}` : "",
+      ].filter(Boolean).join(" · "));
 
     const cookieHeader = await run("cookie", "อ่าน session cookie ของ labs.google", async () => {
       const { cookieHeader: c } = await ext.command(ACTION.FLOW_HARVEST_COOKIES, {}, 30_000);
@@ -466,14 +856,15 @@ export async function checkFlowConnection() {
     await run("session", "แลก cookie เป็น access token", () => flow.getAccessToken(cookieHeader),
       (t) => `token ${String(t).slice(0, 10)}…`);
 
-    await run("project", "สร้างโปรเจกต์ Flow", () => flow.createProject(cookieHeader, "GenClip"),
+    const projectId = await run("project", "สร้างห้อง Flow (RPC ในหน้าเว็บ)", () => createFlowRoom(undefined),
       (id) => String(id));
 
-    await run("captcha", "ขอ reCAPTCHA token", async () => {
-      const { token } = await ext.command(ACTION.FLOW_MINT_CAPTCHA, { action: "IMAGE_GENERATION" }, 30_000);
-      if (!token) throw new Error("ไม่ได้ token กลับมา");
-      return token;
-    }, (t) => `token ${String(t).slice(0, 10)}…`);
+    // Through mintCaptcha() like every other mint, not a raw ext.command: "ตรวจ
+    // Flow" is pressed while the queue may be running, and a check that jumped
+    // the queue would be a second mint racing the lane that is mid-generation on
+    // the same tab — the exact contention the queue exists to remove.
+    await run("captcha", "ขอ reCAPTCHA token", () => mintCaptcha("IMAGE_GENERATION", undefined, projectId),
+      (t) => `token ${String(t).slice(0, 10)}…`);
 
     store.log("Flow connection check: ผ่านทุกขั้น", "info", { stage: "flow-check.ok" });
     return { ok: true, steps };
@@ -494,31 +885,43 @@ export async function checkFlowConnection() {
  * committing a whole video job to it. Runs the exact same generateImage() call a
  * real job would, just without any of the video/poll steps after it.
  */
-export async function testGenerateImage({ product, direction, imageModel, aspect, extraPrompt }) {
+export async function testGenerateImage({
+  product, direction, imageModel, aspect, videoModel, sceneIndex, textMode,
+  textRulesPrompt, speechRulesPrompt, extraPrompt, imageContentPrompt, imageTextPrompt, imageMandatoryPrompt,
+}) {
   if (!product) throw new Error("pick a product first");
   const referenceImages = (product.images || []).slice(0, 3);
   if (!referenceImages.length) throw new Error("this product has no images to use as reference");
 
-  // Always builds the "withText" (AI-composed header banner) prompt regardless of
-  // the operator's current global textMode setting — this button exists specifically
-  // to preview that image, so forcing it here means the preview stays meaningful
-  // even while "ไม่มีข้อความ" is selected (which would otherwise never build one).
   const prompts = buildPrompt({
     product, direction: direction || {},
-    videoModel: DEFAULT_IMAGE_MODEL, extraPrompt: extraPrompt || "", textMode: "withText",
+    videoModel: videoModel || DEFAULT_VIDEO_MODEL, textMode,
+    sceneIndex,
+    textRulesPrompt, speechRulesPrompt, extraPrompt, imageContentPrompt, imageTextPrompt, imageMandatoryPrompt,
   });
 
   flow.resetTrace();
   try {
     store.log(`test image: ${product.name}`, "info", { stage: "test-image.started" });
-    const { accessToken, projectId } = await ensureFlowSession(testImageProjectCache);
+    const roomTitle = flowRoomTitle(product);
+    if (testImageProjectCache.roomTitle !== roomTitle) {
+      testImageProjectCache.projectId = null;
+      testImageProjectCache.roomTitle = roomTitle;
+    }
+    const { accessToken, projectId } = await ensureFlowSession(testImageProjectCache, undefined, roomTitle);
     const mediaIds = await uploadReferences(accessToken, projectId, referenceImages, "ทดสอบสร้างรูป: ");
 
     const model = imageModel || DEFAULT_IMAGE_MODEL;
-    const { token: imageCaptcha } = await ext.command(ACTION.FLOW_MINT_CAPTCHA, { action: "IMAGE_GENERATION" }, 30_000);
+    // Also through mintCaptcha(): same queue, same 90s budget, and it finally
+    // passes the projectId — this call site used to mint with none, which is the
+    // one case where Flow has no project loaded and reCAPTCHA may not exist on
+    // the page at all (see mintCaptcha's note above).
+    const imageCaptcha = await mintCaptcha("IMAGE_GENERATION", undefined, projectId);
     const image = await flow.generateImage({
       accessToken, projectId, recaptchaToken: imageCaptcha,
       prompt: prompts.imagePrompt, aspect: aspect || "portrait",
+      // No orderNumber on this path (it is not a job) — the preview is allowed to
+      // roll a new image every press, which is what "ทดสอบ" is for.
       model, referenceMediaIds: mediaIds,
     });
     store.log(`test image ok: ${product.name}`, "info", { stage: "test-image.done", mediaId: image.mediaId, url: image.url });
@@ -532,86 +935,131 @@ export async function testGenerateImage({ product, direction, imageModel, aspect
 }
 
 /**
- * The operator guidance for ONE scene: the preset's global "Prompt เพิ่มเติม"
- * plus that scene row's own text from the Setting Prompt page's scene list.
- * Both are optional and both land in the same place shared/prompt.mjs already
- * reserves for operator input (`extraPrompt`) — the per-scene line goes last so
- * it reads as the more specific instruction. A scene with no text of its own
- * behaves exactly as before this existed.
+ * Phase 0 — one character portrait, generated BEFORE any scene, then referenced by
+ * every scene so the same person appears throughout the clip.
  *
- * Reads `job.scenePlan` (the preset's scene rows, copied onto the job at submit),
- * NOT `job.scenes` — the latter is the RESULT list runJob() writes back as each
- * scene finishes, and reusing one field for both would have the first completed
- * scene overwrite the plan the remaining scenes still need.
+ * Without this, `character` was only a line of text in each scene's prompt and
+ * Flow invented a new face per scene: a 3-scene clip showed three different
+ * people. Generated once per JOB (not cached across jobs — the operator asked for
+ * a fresh character per product), and the portrait carries no product and no text
+ * so nothing but the person leaks into the scenes that reference it.
+ *
+ * Writes `session.characterMediaId` (valid only in the CURRENT room) and
+ * `session.characterUrl` (stable — what a room switch re-uploads from).
+ *
+ * Runs only under characterMode "same". The default, "random", is the behaviour
+ * GenClip always had — no portrait, a new face per scene — and it stays the
+ * default because it is one fewer image call per job. Both text modes can
+ * generate a character portrait when this mode is selected.
  */
-function sceneExtraPrompt(job, sceneIndex) {
-  const scene = (job.scenePlan || [])[sceneIndex] || {};
-  const parts = [String(job.extraPrompt || "").trim()];
-  const own = String(scene.text || "").trim();
-  if (own) parts.push(scene.role ? `ฉากนี้ (${scene.role}): ${own}` : own);
-  // Joined with " · " rather than a newline: shared/prompt.mjs's clean() collapses
-  // all whitespace, so a newline here silently becomes a space and the two
-  // instructions read as one run-on sentence.
-  return parts.filter(Boolean).join(" · ");
+async function runCharacterImage({ job, product, textMode, session, signal }, onChange) {
+  session.characterMediaId = "";
+  session.characterUrl = "";
+
+  const wanted = characterMode(job.characterMode) === "same";
+  const prompt = wanted ? buildCharacterPrompt({
+    product, direction: job.direction || {}, videoModel: job.videoModel,
+  }) : null;
+  if (!prompt) {
+    // Clear rather than leave alone: a retried job whose character pick was
+    // removed would otherwise keep showing the portrait from the earlier attempt.
+    if (job.characterImageUrl) { store.updateJob(job.id, { characterImageUrl: "" }); onChange(); }
+    return;
+  }
+
+  const label = `${job.title} [ตัวละคร]`;
+  const imageModelId = job.imageModel || DEFAULT_IMAGE_MODEL;
+  store.log(`${label}: generating the character sheet (${imageModelId})`);
+
+  // No reference images at all: the product must not appear in the sheet, and the
+  // product photo is the only reference this job has.
+  const image = await withRoomAutoRecovery(session, label, signal, () =>
+    withFlowErrorModel("IMAGE_GENERATION", (captcha) => flow.generateImage({
+      accessToken: session.accessToken, projectId: session.projectId, recaptchaToken: captcha,
+      prompt, aspect: job.aspect || "portrait", model: imageModelId,
+      // Same order number, same portrait: re-running a job to debug why the face
+      // came out wrong must not hand back a different person to compare against.
+      seed: seedForJob(orderNumberOf(job), 0, "character"),
+      // `referenceMediaIds: [], signal,` is kept verbatim on one line — that exact
+      // text is what tools/check-character.mjs reads to prove the sheet carries no
+      // product reference.
+      referenceMediaIds: [], signal,
+    }), label, signal, session.projectId), async () => {
+      session.mediaIds = await uploadReferences(session.accessToken, session.projectId,
+        resolveReferences(job, store.product(job.productId) || {}), `${label}: ย้ายห้อง — `, signal);
+    });
+
+  if (!image.mediaId) throw new Error("Flow returned no media id for the character sheet");
+  session.characterMediaId = image.mediaId;
+  session.characterUrl = image.url || "";
+  store.updateJob(job.id, { characterImageUrl: session.characterUrl });
+  onChange();
 }
 
 /**
- * Phase 1 of the two-phase scene pipeline (runJob() calls this for EVERY scene
- * before phase 2/runSceneVideo touches any of them) — generates ONE scene's start
- * frame under "มีข้อความ" (withText). Two operator corrections layered in here:
- * (1) product images for every scene must all exist FIRST, then video generation
- * runs over them, in order — the old single-loop version generated
- * image[0]→video[0]→image[1]→video[1]→..., interleaved scene by scene; (2) EVERY
- * model generates this image now, R2V included — R2V used to skip straight to
- * video off the raw product photos, but the operator wants R2V's video built from
- * the same AI-composed (with header banner) image I2V uses, so the banner text
- * actually appears in R2V's output too.
+ * The reference images ONE scene is generated from: the character sheet first (the
+ * prompt's "CHARACTER FIDELITY" line says "the FIRST reference image"), then the
+ * product photos.
  *
- * "ไม่มีข้อความ" (noText) is EXPLICITLY UNCHANGED for every model family — it never
- * calls Flow here (skips straight to the raw product photo as the reference), per
- * the operator's instruction to leave noText exactly as it already is; don't fold
- * it together with withText's behavior.
- *
- * `state` is a plain {} the caller owns, one per scene — this function writes
- * imagePrompt/videoPrompt, imageUrl, startImageMediaId onto it for phase 2 to read.
+ * Capped at 3 total. `settings.refImages` allows 3 product photos on its own, and
+ * a Shopee product really does carry three — adding a fourth slot for the
+ * character would push past what Flow's image call is known to accept, so the
+ * character takes a slot rather than adding one.
+ */
+function sceneReferenceMediaIds(session) {
+  const product = session.mediaIds || [];
+  if (!session.characterMediaId) return product;
+  return [session.characterMediaId, ...product].slice(0, 3);
+}
+
+/**
+ * Phase 1 generates a start frame for each scene before video generation begins.
+ * The storyboard image keeps its fixed opening and background hint, then
+ * composes the editable style, with-text overlay, and mandatory blocks.
  */
 async function runSceneImage({ job, product, model, textMode, referenceImages, sceneIndex, sceneCount, session, signal, state }, onChange) {
   const label = sceneCount > 1 ? `${job.title} [ฉาก ${sceneIndex + 1}/${sceneCount}]` : job.title;
 
-  // Fresh buildPrompt() call per scene so the random background/camera pick
-  // (shared/prompt.mjs) varies scene to scene; cached on `state` so phase 2 reuses
-  // the SAME prompt for this scene's video instead of re-rolling it.
   state.prompts = buildPrompt({
     product, direction: job.direction || {}, videoModel: job.videoModel,
-    extraPrompt: sceneExtraPrompt(job, sceneIndex), textMode,
+    ...promptSetsFrom(job), textMode, sceneIndex,
+  });
+  if (session.characterMediaId) {
+    state.prompts.imagePrompt += "\n\nCHARACTER IDENTITY — STRICT: The first reference image is the approved character identity. Reproduce exactly the same adult person in this scene: same face, hairstyle, apparent age, body proportions, and clothing. The remaining reference image is the real product and must remain exact.";
+  }
+  state.baseVideoPrompt = state.prompts.videoPrompt;
+  state.prompts.videoPrompt = resolveSceneVideoPrompt({
+    basePrompt: state.baseVideoPrompt,
+    baseInstruction: state.prompts.videoScenePrompt,
+    sceneInstruction: job.sceneVideoPrompts?.[sceneIndex] || "",
+    sceneIndex, sceneCount,
+    sceneMode: sceneMode(job.sceneMode) === "extended" ? "continuous" : "independent",
+    videoModel: job.videoModel, product,
   });
   if (sceneIndex === 0) store.updateJob(job.id, { prompts: state.prompts });
 
-  if (textMode === "noText") {
-    if (model.family === "i2v") {
-      // I2V still needs SOME start frame — feed the product's own (already-
-      // uploaded) photo straight in, same as R2V does with reference images, just
-      // for the I2V call shape.
-      store.log(`${label}: skipping image generation - using the raw product photo as the start frame`);
-      state.imageUrl = referenceImages[0];
-      state.startImageMediaId = session.mediaIds[0];
-    }
-    // R2V + noText: nothing to generate here at all — phase 2 uses
-    // session.mediaIds (the raw reference photos) directly, unchanged.
-  } else {
-    // "มีข้อความ" — generate the AI-composed (header-banner) image, for I2V AND
-    // R2V alike. I2V uses it as its start frame; R2V uses it as its (sole)
-    // reference image in phase 2 instead of the raw product photos, so the banner
-    // text actually appears in the generated video.
+  {
+    // Both text modes use their own AutomateTik image template. The selected
+    // template creates the start frame for every scene that needs one.
     const imageModelId = job.imageModel || DEFAULT_IMAGE_MODEL;
     store.log(`${label}: generating start frame (${imageModelId})`);
     const image = await withRoomAutoRecovery(session, label, signal, () =>
       withFlowErrorModel("IMAGE_GENERATION", (captcha) => flow.generateImage({
         accessToken: session.accessToken, projectId: session.projectId, recaptchaToken: captcha,
         prompt: state.prompts.imagePrompt, aspect: job.aspect || "portrait",
-        model: imageModelId, referenceMediaIds: session.mediaIds, signal,
-      }), label, signal), async () => {
+        // Read INSIDE the retried closure, not captured before it: a room switch
+        // replaces both the character and the product media ids, and a list built
+        // outside would keep pointing at the dead room's uploads.
+        model: imageModelId, referenceMediaIds: sceneReferenceMediaIds(session),
+        seed: seedForJob(orderNumberOf(job), sceneIndex, "image"), signal,
+      }), label, signal, session.projectId), async () => {
         session.mediaIds = await uploadReferences(session.accessToken, session.projectId, referenceImages, `${label}: ย้ายห้อง — `, signal);
+        // The character sheet is an upload too, and its id died with the old room.
+        // Missing this is the same bug that already bit the start frame.
+        if (session.characterUrl) {
+          session.characterMediaId = await flow.uploadReferenceImage(session.accessToken, session.projectId, session.characterUrl, signal);
+          store.log(`${label}: re-uploaded the character sheet into the new room`, "warn");
+        }
       });
     state.imageUrl = image.url;
     state.startImageMediaId = image.mediaId;
@@ -621,11 +1069,8 @@ async function runSceneImage({ job, product, model, textMode, referenceImages, s
 }
 
 /**
- * Phase 2 — generates ONE scene's video from whatever phase 1 (runSceneImage)
- * produced for it (a generated withText image for any model, the raw product
- * photo for I2V+noText, or nothing for R2V+noText, which references the product
- * photos directly). Runs for every scene only after ALL scenes have finished
- * phase 1.
+ * Phase 2 generates one video from the scene image created in phase 1.
+ * Every selected model receives the generated frame as its reference.
  */
 async function runSceneVideo({ job, model, referenceImages, sceneIndex, sceneCount, session, signal, state }, onChange) {
   const { accessToken, cookieHeader } = session;   // stable across room switches — only session.projectId/mediaIds move
@@ -634,28 +1079,42 @@ async function runSceneVideo({ job, model, referenceImages, sceneIndex, sceneCou
   let startImageMediaId = state.startImageMediaId || "";
 
   store.log(`${label}: generating video with ${model.label}`);
+  // The captured MZZa6b request has no seed slot; do not imply the clip is reproducible.
   let mediaName = "";
+  // A submitted clip has TWO ids, and only one of them is the media name. The
+  // workflowId is what Flow keys a Scene on, and flow.createFlowScene() takes it
+  // and nothing else (server/flow-client.mjs:440-475) — while the poll reply
+  // carries none at all, so the submit reply below is the only place it is ever
+  // visible. Dropping it here is what kept the ต่อเนื่อง chain from being able to
+  // start. Left "" for every ordinary job, which never needs one.
+  let workflowId = "";
   const videoUrl = await withRoomAutoRecovery(session, label, signal, async () => {
-    mediaName = await withFlowErrorModel("VIDEO_GENERATION", (captcha) => model.family === "r2v"
-      ? flow.submitR2V({
-          accessToken, projectId: session.projectId, recaptchaToken: captcha,
-          prompt: state.prompts.videoPrompt, videoModel: model.id, aspect: job.aspect || "portrait",
-          // A phase-1-generated (withText) image becomes R2V's sole reference —
-          // otherwise (noText) fall back to the raw product reference photos.
-          referenceMediaIds: startImageMediaId ? [startImageMediaId] : session.mediaIds, signal,
-        })
-      : flow.startVideoFromImage({
-          accessToken, projectId: session.projectId, recaptchaToken: captcha,
-          prompt: state.prompts.videoPrompt, videoModel: model.id, aspect: job.aspect || "portrait",
-          startImageMediaId, signal,
-        }), label, signal);
+    // Match Flow's current Generate button: every selected model goes through
+    // MZZa6b with the generated frame as a reference ingredient.
+    const referenceMediaIds = startImageMediaId ? [startImageMediaId] : session.mediaIds;
+    const submitted = await withFlowErrorModel("VIDEO_GENERATION", (captcha) =>
+      ext.command(ACTION.FLOW_VIDEO_SUBMIT, {
+        projectId: session.projectId,
+        referenceMediaIds,
+        prompt: state.prompts.videoPrompt,
+        captchaToken: captcha,
+        videoModel: model.id,
+        aspect: job.aspect || "portrait",
+      }, VIDEO_SUBMIT_TIMEOUT_MS, signal), label, signal, session.projectId);
+    // Both assigned INSIDE this closure, exactly as `mediaName` already was: a room
+    // switch re-runs the whole thing, and the ids of the attempt that actually
+    // submitted have to be the ones that win. Assigning outside would leave the
+    // Scene keyed on a workflow in a room that no longer exists.
+    mediaName = submitted.mediaName;
+    workflowId = submitted.workflowId;
+    // BEFORE the poll, never after: from here on the clip exists on Flow's side
+    // and has been paid for, so it has to be findable even if this process dies
+    // during the (multi-minute) wait.
+    checkpointSubmittedMedia(job, { sceneIndex, projectId: session.projectId, mediaName, kind: "scene" });
     return pollUntilDone({ accessToken, cookieHeader, projectId: session.projectId, mediaName }, job, onChange, label, signal);
   }, async () => {
-    // Carried-forward artifact on a room switch: whatever phase 1 produced (the
-    // generated withText image, or I2V+noText's raw-photo passthrough) gets
-    // re-uploaded and its mediaId swapped in — the old room's mediaId is invalid
-    // in the new one. Only R2V+noText (no phase-1 image at all) falls back to
-    // re-uploading the full raw reference-photo set instead.
+    // A room switch invalidates the media id, so upload the generated start
+    // frame again in the new room before retrying video generation.
     if (imageUrl) {
       startImageMediaId = await flow.uploadReferenceImage(session.accessToken, session.projectId, imageUrl, signal);
       store.log(`${label}: re-uploaded the start frame into the new room`, "warn");
@@ -664,96 +1123,363 @@ async function runSceneVideo({ job, model, referenceImages, sceneIndex, sceneCou
     }
   });
   state.mediaName = mediaName;
+  state.workflowId = workflowId;
   state.videoUrl = videoUrl;
 }
 
+/** The reference images to actually upload: the local copy where it still
+ *  exists, the URL it was copied from where it does not. */
+function resolveReferences(job, product) {
+  const files = job.referenceImages?.length ? job.referenceImages : [];
+  if (!files.length) return (product.images || []).slice(0, 3);
+  const urls = job.referenceUrls || [];
+  return files.map((file, i) => {
+    if (/^https?:/i.test(file) || existsSync(file)) return file;
+    const url = urls[i] || "";
+    if (url) {
+      store.log(`สำเนารูปสินค้าหายไปจากเครื่อง ใช้ลิงก์เดิมแทน: ${file}`, "warn");
+      return url;
+    }
+    return file;                       // uploadReferenceImage reports the missing file
+  }).slice(0, 3);
+}
+
+/**
+ * A stand-in product row rebuilt from what the job itself carries, for when the
+ * real row is gone. Returns null when the job carries nothing usable either.
+ *
+ * Everything a run genuinely needs was copied onto the job at submit time
+ * (bridge.mjs handleJobSubmit: productUrl, productName, referenceImages as real
+ * files on disk), precisely because the row can be deleted while the job waits.
+ * What is lost with the row is prompt colour only — brand, category, selling
+ * points, variations — all of which shared/prompt.mjs already treats as optional.
+ *
+ * No `source` is set: both writers below read `job.source` first, and the legacy
+ * jobs that have none still carry the `tiktok_` id prefix that sourceOf() reads.
+ */
+function productFromJob(job) {
+  const images = [...(job.referenceImages || []), ...(job.referenceUrls || [])].filter(Boolean);
+  const url = job.productUrl || "";
+  if (!images.length && !url) return null;
+  return { id: job.productId || "", name: job.productName || "", url, images: images.slice(0, 3) };
+}
+
 async function runJob(job, onChange, projectCache, signal) {
-  const product = store.product(job.productId);
-  if (!product) throw new Error("product for this job not found (deleted?)");
+  // A deleted product row used to fail the job outright. But the Products page is
+  // cleared and re-scraped while a long queue is still draining — the row going
+  // away is routine, and the job waiting behind it is not at fault. Rebuild the
+  // minimum from the copies the job took when it was queued and carry on; only a
+  // job that has neither a link nor an image left is genuinely unrunnable.
+  let product = store.product(job.productId);
+  if (!product) {
+    product = productFromJob(job);
+    if (!product) {
+      throw new Error("ไม่พบสินค้าของงานนี้ (แถวถูกลบไปแล้ว) และงานไม่มีสำเนาไว้ใช้แทน — "
+        + "ขาดทั้งลิงก์สินค้าและรูปอ้างอิง จึงรันต่อไม่ได้");
+    }
+    store.log(`${job.title}: แถวสินค้าถูกลบไปแล้ว ใช้สำเนาที่บันทึกไว้บนงานแทน`
+      + `${product.name ? ` (${product.name})` : ""}`, "warn", { stage: "job.productMissing", jobId: job.id });
+  }
 
   const model = videoModel(job.videoModel);
   if (!model) throw new Error(`unknown model ${job.videoModel}`);
 
-  const referenceImages = (job.referenceImages?.length ? job.referenceImages : product.images).slice(0, 3);
+  // Local copies, taken when the job was queued (server/bridge.mjs). A copy that
+  // has since been deleted from disk falls back to the original URL rather than
+  // failing the job — the copy is an improvement on fetching live, not a new way
+  // to lose a job. `product.images` is the last resort, for jobs queued by a
+  // build that predates the copies.
+  const referenceImages = resolveReferences(job, product);
   if (!referenceImages.length) throw new Error("this product has no images to use as reference");
 
   const textMode = job.textMode === "noText" ? "noText" : DEFAULT_TEXT_MODE;
   const sceneCount = Math.max(1, Number(job.sceneCount) || 1);
-  const orderNumber = job.orderNumber || `LEGACY-${job.id}`;
+  const orderNumber = orderNumberOf(job);
+
+  // Where everything this job produces is filed, resolved up front because the
+  // first file lands the moment the first scene finishes (persistScene), not at
+  // the end. The job's own source decides the folder set; falls back to the
+  // product record for a job queued before jobs carried it.
+  const logSource = job.source || sourceOf(product);
+  const paths = orderPaths(orderNumber, logSource);
+
+  // BEFORE the Flow session, before any credit is spent: a multi-scene job that
+  // cannot be joined must fail here, not after three paid scenes.
+  if (sceneCount > 1) await ensureLocalMergeTools(sceneCount, signal);
 
   flow.resetTrace();
   try {
-    const session = await ensureFlowSession(projectCache, signal);
+    const session = await ensureFlowSession(projectCache, signal, flowRoomTitle(product));
     session.mediaIds = await uploadReferences(session.accessToken, session.projectId, referenceImages, `${job.title}: `, signal);
+
+    // Phase 0 — the character sheet, before any scene, so every scene can
+    // reference the same face. No-op when no character was picked.
+    await runCharacterImage({ job, product, textMode, session, signal }, onChange);
+
+    // Saved beside the scenes it produces, as soon as it exists. Worth keeping:
+    // it is the one frame that explains why every scene looks the way it does,
+    // and Flow's own URL for it expires.
+    let characterFile = "";
+    if (session.characterUrl) {
+      const dest = join(paths.imagesDir, `${orderNumber}-character.jpg`);
+      try { await downloadToFile(session.characterUrl, dest, signal); characterFile = dest; }
+      catch (err) {
+        if (signal?.aborted) throw asCancelled(err, signal);
+        store.log(`${job.title}: could not save the character sheet: ${err.message}`, "warn");
+      }
+    }
+
+    // Decided BEFORE phase 1, because phase 1's shape depends on it (below).
+    const chained = sceneMode(job.sceneMode) === "extended" && sceneCount > 1;
 
     // Two phases, not one interleaved loop: every scene's product image must exist
     // BEFORE any scene's video generation starts (operator's explicit correction —
     // see runSceneImage's header comment). Applies to every model under "มีข้อความ"
-    // (I2V and R2V both generate an image in phase 1 now); "ไม่มีข้อความ" never
-    // generates one regardless of model, so phase 1 is a no-op for it either way.
+    // (I2V and R2V both generate an image in phase 1); No Text uses the same
+    // Storyboard step with a no-overlay image prompt.
+    //
+    // ต่อเนื่อง (chained) IS THE ONE EXCEPTION: only scene 1 gets an image. The
+    // rule above is the SEPARATE mode's rule — there, every scene is generated from
+    // its own start frame, so every frame has to exist up front. A hop is not
+    // generated from an image at all: it continues the PREVIOUS CLIP (the extend
+    // RPC takes a sourceMediaId and nothing else — see the hop loop), and the
+    // operator has ruled that scene 2+ carries no text either ("กรณีใช้โหมดฉากต่อเนื่อง
+    // ไม่ต้องสร้างฉาก 2"). Before this branch existed the loop generated an image for
+    // every scene and then never used any but the first — two real jobs showed
+    // `scenes[1].imageUrl === ""` with only scene-1.jpg on disk. Each of those was
+    // a paid Flow call for a file nobody looked at.
+    //
+    // `sceneStates` keeps its full length in both modes: the chained path reads
+    // sceneStates[0] only, the separate path reads sceneStates[i] for every i.
     const sceneStates = Array.from({ length: sceneCount }, () => ({}));
-    for (let i = 0; i < sceneCount; i += 1) {
+    const imagesToMake = chained ? 1 : sceneCount;
+    for (let i = 0; i < imagesToMake; i += 1) {
       await runSceneImage({
         job, product, model, textMode, referenceImages,
         sceneIndex: i, sceneCount, session, signal, state: sceneStates[i],
       }, onChange);
     }
     const scenes = [];
-    for (let i = 0; i < sceneCount; i += 1) {
+
+    // ── ต่อเนื่อง (Extended) ──────────────────────────────────────────────
+    //
+    // Scene 1 is generated exactly as it always was. Every scene after it is made
+    // by handing Flow the PREVIOUS CLIP and asking it to continue from that clip's
+    // last frame, which is what keeps one person and one room across the whole
+    // video. Ported from EXTENDED_FUNCTION_GUIDE.md; three of its rules are
+    // load-bearing and are enforced here rather than left to the prompt:
+    //
+    //   * each hop extends the clip BEFORE it — hop 2 uses hop 1's mediaId and
+    //     never the Original's. Getting this wrong yields two clips that both
+    //     continue scene 1, and a video that jumps backwards in the middle.
+    //   * one hop at a time: the next hop's input does not exist until this one
+    //     has finished, so these cannot run in parallel the way separate scenes can.
+    //   * the chain is capped at MAX_EXTENDED_SCENES — Flow's limit, not ours.
+    //
+    // The clips are still concatenated in order at the end, so the merge step below
+    // is shared with the separate path.
+    if (chained) {
+      // Resolved BEFORE scene 1 is generated, not inside the hop loop. Flow decides
+      // the hop model from the family the first scene was generated in, so a model
+      // with no `extendModel` in the catalog is a chain that cannot be built —
+      // finding that out after scene 1 has been submitted means the operator has
+      // already paid for a clip the job is about to abandon.
+      const extendModel = extendedModelFor(model.id);
+
+      await runSceneVideo({
+        job, model, referenceImages,
+        sceneIndex: 0, sceneCount, session, signal, state: sceneStates[0],
+      }, onChange);
+      scenes.push({
+        index: 0, imageUrl: sceneStates[0].imageUrl || "",
+        mediaName: sceneStates[0].mediaName, videoUrl: sceneStates[0].videoUrl,
+      });
+      // On disk first, then on the record — the paid clip must exist here
+      // before the chain does anything else with it.
+      await persistScene({ job, orderNumber, paths, scene: scenes[0], sceneCount, signal });
+      // Written HERE, not only inside the hop loop below. The separate path saves
+      // after every scene; this one used to save only once a hop had finished, so a
+      // failure — or a ยกเลิก — during createFlowScene or the first hop erased scene
+      // 1 from the job record entirely, even though it had finished generating and
+      // the operator had already paid for it.
+      store.updateJob(job.id, { scenes: sceneRows(scenes) });
+      onChange();
+
+      const hops = Math.min(sceneCount, MAX_EXTENDED_SCENES) - 1;
+      store.log(`${job.title}: โหมดต่อเนื่อง — ต่อคลิปอีก ${hops} ครั้งจากคลิปแรก`);
+
+      // Checkpointed under the guide's own names, so an inspected job shows which
+      // hop it reached rather than only how many scenes exist.
+      const extendedVideos = [sceneStates[0].mediaName];
+      const sceneVideoPrompts = [];
+
+      // A Scene is keyed on the first clip's WORKFLOW, never on its media id:
+      // createFlowScene() posts `{ workflowIds: [workflowId] }` and has no
+      // `primaryMediaId` parameter at all (server/flow-client.mjs:440 — it RETURNS
+      // one at :474, which is what the old call here confused it with), so the
+      // media id arrived as `workflowIds: [undefined]` and :443 refused it with
+      // "ไม่มี workflowId ของคลิปแรก" before it ever reached Flow — i.e. ต่อเนื่อง
+      // failed on EVERY job. runSceneVideo() now keeps the workflowId off the
+      // submit reply for exactly this line.
+      const scene = await flow.createFlowScene({
+        projectId: session.projectId,
+        workflowId: sceneStates[0].workflowId,
+        accessToken: session.accessToken,
+        signal,
+      });
+      store.updateJob(job.id, { extendedScenes: [scene] });
+
+      for (let hop = 1; hop <= hops; hop += 1) {
+        const label = `${job.title} [ฉาก ${hop + 1}/${sceneCount}]`;
+        const prompt = resolveSceneVideoPrompt({
+          basePrompt: sceneStates[0].baseVideoPrompt,
+          baseInstruction: sceneStates[0].prompts.videoScenePrompt,
+          sceneInstruction: job.sceneVideoPrompts?.[hop] || "",
+          sceneIndex: hop, sceneCount, sceneMode: "continuous",
+          videoModel: extendModel, product,
+        });
+        sceneVideoPrompts.push(prompt);
+        store.log(label + ": ต่อคลิป");
+        // The SOURCE is whatever the previous hop produced — index hop-1. Reading
+        // extendedVideos[0] here instead is the mistake the guide calls out.
+        const sourceMediaId = extendedVideos[hop - 1];
+        // Through the EXTENSION, not flow-client: the extend submit is the Boq RPC
+        // `fZytfe` on flow.google.com and needs `at`/`f.sid`/`bl`, which exist only
+        // inside the loaded page (shared/protocol.mjs's FLOW_EXTEND_SUBMIT note,
+        // and the long comment above submitFlowExtendInPage() in the extension's
+        // background.js). Node cannot make this call at all.
+        //
+        // The captcha comes from withFlowErrorModel's argument, i.e. the same
+        // serialized mintCaptcha() queue every other submit uses — the extension
+        // deliberately does NOT mint one of its own, because minting inside the RPC
+        // would burn a token on each retry. No `seed`: the captured request has no
+        // slot for one and the page code drops it (see seedForJob's header above).
+        const submitted = await withRoomAutoRecovery(session, label, signal, () =>
+          withFlowErrorModel("VIDEO_GENERATION", (captcha) => ext.command(ACTION.FLOW_EXTEND_SUBMIT, {
+            projectId: session.projectId,
+            sourceMediaId,
+            sceneId: scene?.sceneId,
+            prompt,
+            captchaToken: captcha,
+            // The hop model FOLLOWS THE JOB'S OWN MODEL — an Omni Flash clip is
+            // continued with abra_extension, a Veo one with a veo extension, and
+            // the free `_low_priority` lane stays on the free extension. This was a
+            // single constant, which meant every Omni Flash chain asked Flow to
+            // continue an abra clip with a veo model.
+            videoModel: extendModel,
+            position: hop,
+            // Without this the page defaults to portrait for every job, so a
+            // landscape chain would continue in the wrong shape from hop 1 on.
+            aspect: job.aspect || "portrait",
+          }, EXTEND_SUBMIT_TIMEOUT_MS, signal), label, signal, session.projectId));
+        // An object now, not a string. `mediaId` and `mediaName` are the same value
+        // under the two names the two sides use (the RPC calls it a media id; every
+        // poll/checkpoint here calls it a media name) — read both so one side
+        // renaming its half does not silently checkpoint an empty string.
+        const mediaName = submitted?.mediaName || submitted?.mediaId || "";
+        if (!mediaName) throw new Error(`${label}: ต่อฉากสำเร็จแต่ไม่ได้ media id กลับมา`);
+
+        // Same rule as the separate path, and it matters MORE here: a lost hop
+        // costs the whole chain after it, since each hop is generated from the
+        // previous clip's mediaName and nothing else can recreate it.
+        checkpointSubmittedMedia(job, { sceneIndex: hop, projectId: session.projectId, mediaName, kind: "extended" });
+
+        const videoUrl = await pollUntilDone(
+          { accessToken: session.accessToken, cookieHeader: session.cookieHeader, projectId: session.projectId, mediaName },
+          job, onChange, label, signal,
+        );
+        extendedVideos.push(mediaName);
+        scenes.push({ index: hop, imageUrl: "", mediaName, videoUrl });
+        await persistScene({ job, orderNumber, paths, scene: scenes[scenes.length - 1], sceneCount, signal });
+        store.updateJob(job.id, {
+          extendedVideos,
+          sceneVideoPrompts,
+          scenes: sceneRows(scenes),
+        });
+        onChange();
+      }
+    } else for (let i = 0; i < sceneCount; i += 1) {
       await runSceneVideo({
         job, model, referenceImages,
         sceneIndex: i, sceneCount, session, signal, state: sceneStates[i],
       }, onChange);
       scenes.push({ index: i, imageUrl: sceneStates[i].imageUrl || "", mediaName: sceneStates[i].mediaName, videoUrl: sceneStates[i].videoUrl });
-      store.updateJob(job.id, { scenes: scenes.map(({ index, imageUrl, videoUrl }) => ({ index, imageUrl, videoUrl })) });
+      await persistScene({ job, orderNumber, paths, scene: scenes[scenes.length - 1], sceneCount, signal });
+      store.updateJob(job.id, { scenes: sceneRows(scenes) });
       onChange();
     }
 
-    // ---- merge (only when there's more than one scene to merge) ----
+    // ---- the final file ----
+    // Every scene is already on disk (persistScene, above). A single scene is
+    // the final video itself; more than one is joined HERE, with ffmpeg, from
+    // those files — never with flow.concatenateVideos (see the note above
+    // ensureLocalMergeTools for the two real jobs that retired it).
+    const finalVideoPath = join(paths.videoFinalDir, `${orderNumber}-final.mp4`);
     let final;
     if (scenes.length === 1) {
       final = { mediaId: scenes[0].mediaName, url: scenes[0].videoUrl };
+      try { await downloadToFile(final.url, finalVideoPath, signal); }
+      catch (err) { throw asCancelled(err, signal); }
     } else {
-      store.log(`${job.title}: concatenating ${scenes.length} scenes into one video`);
-      final = await withRateLimitRetry(() => flow.concatenateVideos({
-        accessToken: session.accessToken, cookieHeader: session.cookieHeader,
-        mediaIds: scenes.map((s) => s.mediaName), clipSeconds: model.seconds, signal,
-      }), job.title, signal);
+      // No remote URL and no Flow media id exist for a locally-merged file.
+      final = { mediaId: "", url: "" };
+      store.log(`${job.title}: ดาวน์โหลดครบ ${scenes.length} ฉากแล้ว กำลังรวมเป็นคลิปเดียวในเครื่อง`);
+      let lastStep = -1;
+      await mergeSceneVideos({
+        label: job.title, scenes, finalVideoPath,
+        // Under MEDIA_DIR like the merge page's own scratch space, suffixed so a
+        // review-clip merge filed under the same order can never share it.
+        workDir: join(MEDIA_DIR, "merge-work", `${orderNumber}-scenes`),
+        fallbackPreset: job.aspect === "landscape" ? { w: 1280, h: 720, fps: 24 } : { w: 720, h: 1280, fps: 24 },
+        signal,
+        onProgress: (pct) => {
+          const step = Math.floor(pct / 25);
+          if (step > lastStep) { lastStep = step; store.log(`${job.title}: รวมคลิป ${Math.round(pct)}%`, "debug"); }
+        },
+      });
     }
 
-    // ---- save everything locally, organized by order number ----
-    const paths = orderPaths(orderNumber);
-    const sceneFiles = [];
-    for (const s of scenes) {
-      const entry = { index: s.index + 1, image: "", video: "" };
-      if (s.imageUrl) {
-        const dest = join(paths.imagesDir, `${orderNumber}-scene-${s.index + 1}.jpg`);
-        try { await downloadToFile(s.imageUrl, dest, signal); entry.image = dest; }
-        catch (err) { store.log(`${job.title}: could not save scene ${s.index + 1} image: ${err.message}`, "warn"); }
-      }
-      if (scenes.length > 1) {
-        const dest = join(paths.videoDir, `${orderNumber}-scene-${s.index + 1}.mp4`);
-        try { await downloadToFile(s.videoUrl, dest, signal); entry.video = dest; }
-        catch (err) { store.log(`${job.title}: could not save scene ${s.index + 1} video: ${err.message}`, "warn"); }
-      }
-      sceneFiles.push(entry);
-    }
-    const finalVideoPath = join(paths.videoFinalDir, `${orderNumber}-final.mp4`);
-    await downloadToFile(final.url, finalVideoPath, signal);
+    // What the connect log lists per scene: the local copies persistScene made.
+    const sceneFiles = scenes.map((s) => ({ index: s.index + 1, image: s.imageFile || "", video: s.videoFile || "" }));
+
+    // The caption the phone will type into Shopee's box, resolved HERE rather than
+    // read off the `job` this function was handed. Two timings, both real:
+    //   - typed before or DURING the run (POST /api/jobs/caption): store.updateJob()
+    //     replaces the row object, so this closure's snapshot never sees it, and
+    //     that route only PATCHES an existing log file — this job's does not exist
+    //     until the write below. Nothing but this line carries such a caption to
+    //     disk, so a stale read loses it silently.
+    //   - typed after an earlier run of the same order already produced a log: the
+    //     file is the last resort, so re-running an order cannot wipe a caption the
+    //     operator already has (writeConnectLog replaces the file wholesale).
+    const captionNow = store.job(job.id)?.postCaption ?? job.postCaption;
+    const caption = captionNow || readConnectLog(orderNumber, logSource)?.caption || "";
 
     writeConnectLog(orderNumber, {
-      productId: product.id, productName: product.name, productUrl: product.url || "",
+      // The copies taken at queue time (bridge.mjs) come first: they exist exactly
+      // so a product row deleted while the job waited cannot empty the link that
+      // the post is FOR. `product` may itself be the rebuilt stand-in above.
+      productId: product.id, productName: job.productName || product.name || "",
+      productUrl: job.productUrl || product.url || "",
+      caption,
       videoModel: model.id, sceneCount: scenes.length, textMode,
+      // Every clip that leaves this runner was generated by Flow, i.e. it IS AI
+      // video — so the Shopee post step must switch on "ครีเอเตอร์เพิ่มป้ายกำกับ AI"
+      // for it. Written per order rather than decided at post time because the
+      // poster only ever sees the finished file, and a merged clip of real review
+      // footage (server/merge-runner.mjs) writes the same field as false.
+      aiLabel: true,
+      character: characterFile,
       scenes: sceneFiles, finalVideo: finalVideoPath,
       status: "done", createdAt: job.createdAt, finishedAt: Date.now(),
-    });
+    }, logSource);   // the same source the caption was read back from, so the two cannot diverge
 
     return {
       imageUrl: scenes[scenes.length - 1].imageUrl,
       videoUrl: sanitizeStoredUrl(final.url),
       finalVideoPath,
       finalVideoUrl: mediaUrlFor(finalVideoPath),   // local file, served by server.mjs's /media/* route
-      scenes: scenes.map(({ index, imageUrl, videoUrl }) => ({ index, imageUrl, videoUrl: sanitizeStoredUrl(videoUrl) })),
+      scenes: sceneRows(scenes).map((row) => ({ ...row, videoUrl: sanitizeStoredUrl(row.videoUrl) })),
       mediaId: final.mediaId,
       credits: model.credits * scenes.length,
     };

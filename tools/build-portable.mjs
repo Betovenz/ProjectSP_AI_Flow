@@ -50,8 +50,10 @@ const ASSET_DIRS = [
 ];
 
 // Copied alongside the exe rather than inside resources/app: the operator has to
-// point chrome://extensions at this folder, so it must be somewhere findable.
-const SIDECAR_DIRS = ["extension"];
+// point chrome://extensions at these folders, so they must be somewhere findable.
+// Two of them, because Chrome grants host permissions per extension — see the
+// CHANNEL comment in shared/protocol.mjs.
+const SIDECAR_DIRS = ["extension", "extension-tiktok"];
 
 // Optional — large, fetched separately, and the app degrades with a clear message
 // rather than crashing when it is absent.
@@ -232,7 +234,7 @@ function build() {
 
   // 7. The extension, next to the exe.
   for (const dir of SIDECAR_DIRS) cpSync(join(ROOT, dir), join(OUT, dir), { recursive: true });
-  console.log(`  [5] extension/ (โหลดผ่าน chrome://extensions)`);
+  console.log(`  [5] ${SIDECAR_DIRS.map((d) => `${d}/`).join(" + ")} (โหลดผ่าน chrome://extensions ทั้งคู่)`);
 
   // 8. The exe icon.
   try {
@@ -279,11 +281,11 @@ function verify(graph) {
     }
   }
 
-  // The extension: manifest plus every file it names. A missing content script
-  // is invisible until Shopee silently stops answering.
-  const manifestPath = join(OUT, "extension", "manifest.json");
-  if (!existsSync(manifestPath)) fail("ขาด extension/manifest.json");
-  else {
+  // Each extension: manifest plus every file it names. A missing content script
+  // is invisible until Shopee (or TikTok) silently stops answering.
+  for (const dir of SIDECAR_DIRS) {
+    const manifestPath = join(OUT, dir, "manifest.json");
+    if (!existsSync(manifestPath)) { fail(`ขาด ${dir}/manifest.json`); continue; }
     const mf = JSON.parse(readFileSync(manifestPath, "utf8"));
     const refs = new Set();
     const collect = (node) => {
@@ -294,26 +296,42 @@ function verify(graph) {
     };
     collect(mf);
     for (const ref of refs) {
-      if (!existsSync(join(OUT, "extension", ref))) fail(`extension/manifest.json อ้างถึง ${ref} แต่ไม่มีไฟล์`);
+      if (!existsSync(join(OUT, dir, ref))) fail(`${dir}/manifest.json อ้างถึง ${ref} แต่ไม่มีไฟล์`);
     }
-    // The extension's own modules import each other; the manifest only lists the
+    // An extension's own modules import each other; the manifest only lists the
     // roots, so walk from each one.
-    const extRoot = join(OUT, "extension");
     for (const ref of [...refs].filter((r) => r.endsWith(".js"))) {
-      const g = moduleGraph(extRoot, ref);
-      for (const m of g.missing) fail(`extension: ${ref} import ไฟล์ที่ไม่มี — ${m}`);
+      const g = moduleGraph(join(OUT, dir), ref);
+      for (const m of g.missing) fail(`${dir}: ${ref} import ไฟล์ที่ไม่มี — ${m}`);
     }
   }
 
-  // The two protocol files must agree, or the extension scans one port range
-  // while the bridge binds another and nothing ever connects.
-  const a = readFileSync(join(APP, "shared", "protocol.mjs"), "utf8");
-  const b = readFileSync(join(OUT, "extension", "src", "lib", "protocol.js"), "utf8");
+  // All THREE protocol files must agree. An extension cannot import from outside
+  // its own root and there are two roots, so the same constants are written down
+  // three times. Drift here has no error message anywhere: the extension scans one
+  // port range, the bridge binds another, and nothing ever connects.
+  const shared = readFileSync(join(APP, "shared", "protocol.mjs"), "utf8");
+  const mirrors = [
+    ["extension", readFileSync(join(OUT, "extension", "src", "lib", "protocol.js"), "utf8")],
+    ["extension-tiktok", readFileSync(join(OUT, "extension-tiktok", "src", "lib", "protocol.js"), "utf8")],
+  ];
   for (const key of ["DEFAULT_PORT", "PORT_SCAN_SPAN", "SERVICE", "PROTOCOL_VERSION"]) {
     const re = new RegExp(`export const ${key} = ([^;]+);`);
-    const av = a.match(re)?.[1]?.trim();
-    const bv = b.match(re)?.[1]?.trim();
-    if (av !== bv) fail(`${key} ไม่ตรงกัน: shared=${av} extension=${bv}`);
+    const want = shared.match(re)?.[1]?.trim();
+    for (const [name, src] of mirrors) {
+      const got = src.match(re)?.[1]?.trim();
+      if (want !== got) fail(`${key} ไม่ตรงกัน: shared=${want} ${name}=${got}`);
+    }
+  }
+
+  // The TikTok actions the extension answers must be the ones the bridge sends.
+  // Same class of silent failure, one level up: a renamed action just makes every
+  // command come back "unknown action" with the UI showing a working connection.
+  const tkActions = (src) => [...src.matchAll(/TIKTOK_\w+:\s*"(tiktok\.[\w.]+)"/g)].map((m) => m[1]).sort();
+  const wantActions = tkActions(shared);
+  const gotActions = tkActions(mirrors[1][1]);
+  for (const a of wantActions) {
+    if (!gotActions.includes(a)) fail(`extension-tiktok ไม่รู้จัก action "${a}" ที่ bridge ส่งได้`);
   }
 
   // Nothing private rode along.
@@ -346,6 +364,10 @@ const README = `GenClip Studio — portable
    - กด "โหลดส่วนขยายที่แตกไฟล์แล้ว" (Load unpacked)
    - เลือกโฟลเดอร์ extension ที่อยู่ข้าง ๆ ไฟล์นี้
    - Chrome จะเปิดแท็บ Shopee กับ Shopee Affiliate ให้เอง ปล่อยไว้อย่างนั้น
+
+2b. ถ้าจะใช้หน้า TikTok ให้ Load unpacked อีกครั้ง เลือกโฟลเดอร์ extension-tiktok
+   ต้องเป็น 2 ตัวแยกกัน เพราะ Chrome ให้สิทธิ์เข้าเว็บต่อ extension ไม่ใช่ต่อฟีเจอร์
+   (ถ้าไม่ใช้ TikTok ไม่ต้องลงตัวนี้)
 
 3. ล็อกอิน Shopee และ Shopee Affiliate ในแท็บที่เปิดขึ้นมา
 

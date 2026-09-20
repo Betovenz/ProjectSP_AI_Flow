@@ -10,16 +10,17 @@
 // flow-direct-adapter.py, which calls those exact primitives. Nothing here is
 // guessed. This file is the Node port of that — same requests, same headers.
 //
-// Auth model: the labs.google endpoints (session, createProject, media redirect)
+// Auth model: the labs.google endpoints (session, media redirect)
 // are Cookie-authenticated — the extension harvests that cookie (server/../
 // background.js, chrome.cookies API; the session cookie is HttpOnly so page JS
 // can't read it) and hands it to the bridge per job. The aisandbox-pa (SANDBOX_BASE)
 // endpoints are Bearer-token-authenticated instead (the access_token FROM the
 // session call) and need no cookie at all.
 
+import { readFileSync } from "node:fs";
+
 const SANDBOX_BASE = "https://aisandbox-pa.googleapis.com/v1";
 const SESSION_URL = "https://labs.google/fx/api/auth/session";
-const CREATE_PROJECT_URL = "https://labs.google/fx/api/trpc/project.createProject";
 const MEDIA_REDIRECT_URL = "https://labs.google/fx/api/trpc/media.getMediaUrlRedirect?name=";
 const TOOL = "PINHOLE";
 // A real Chrome UA — confirmed as the exact string the working Python client sends
@@ -32,6 +33,17 @@ export const RECAPTCHA_ACTION_VIDEO = "VIDEO_GENERATION";
 
 function sessionId() {
   return `;${Date.now()}`;
+}
+
+// Only used when a caller passes no `seed`. Every generation call below takes one as
+// an argument because the runner derives it from the ORDER NUMBER
+// (runner.seedForJob, FNV-1a): re-running the same order then reproduces the same
+// clip, which is the only way to tell "the prompt is wrong" apart from "the model
+// rolled badly this time". Rolling one here instead would make that impossible.
+// The random default is kept so callers that deliberately want a fresh result each
+// press — the one-off "ทดสอบสร้างรูป" preview — behave exactly as they did before.
+function randomSeed() {
+  return Math.floor(Math.random() * 1_000_000);
 }
 
 function clientContext(recaptchaToken, projectId) {
@@ -151,26 +163,16 @@ export async function getAccessToken(cookieHeader, signal) {
 }
 
 // ------------------------------------------------------------------ project
-export async function createProject(cookieHeader, title, signal) {
-  const res = await tracedFetch("createProject", CREATE_PROJECT_URL, {
-    method: "POST",
-    signal,
-    headers: {
-      "content-type": "application/json",
-      accept: "*/*",
-      origin: "https://labs.google",
-      referer: "https://labs.google/fx/tools/flow",
-      "user-agent": UA,
-      cookie: cookieHeader,
-    },
-    body: JSON.stringify({ json: { projectTitle: title || "GenClip", toolName: TOOL } }),
-  });
-  if (res.status >= 400) throw new Error(`create project HTTP ${res.status}`);
-  const data = await res.json().catch(() => { throw new Error("create project response was not JSON"); });
-  const projectId = deepFind(data, "projectId");
-  if (!projectId) throw new Error("create project returned no projectId");
-  return projectId;
-}
+//
+// There is no createProject here any more. `labs.google/fx/api/trpc/
+// project.createProject` answers 404 — Flow moved room creation onto
+// flow.google.com's Boq `batchexecute` RPC, which needs three tokens that exist
+// only inside the loaded page (`at`, `f.sid`, `bl`). So a room is created BY THE
+// PAGE, through the extension: server/runner.mjs's createFlowRoom() sends
+// ACTION.FLOW_ROOM_CREATE and the extension runs the RPC in the Flow tab.
+//
+// Kept as a comment rather than deleted quietly, because "why is this one call
+// not here with the others" is the question the next reader will have.
 
 // ------------------------------------------------------------------ sandbox POST
 async function sandboxPost(label, url, accessToken, body, signal) {
@@ -194,10 +196,26 @@ async function sandboxPost(label, url, accessToken, body, signal) {
 // ------------------------------------------------------------------ upload
 // No reCAPTCHA needed for this one (confirmed) — fetching the reference image is a
 // plain Node fetch too, no CORS concern for that either now.
-export async function uploadReferenceImage(accessToken, projectId, imageUrl, signal) {
-  const imgRes = await tracedFetch("fetchReferenceImage", imageUrl, { signal });
-  if (!imgRes.ok) throw new Error(`could not fetch reference image (HTTP ${imgRes.status}): ${imageUrl}`);
-  const buf = Buffer.from(await imgRes.arrayBuffer());
+/**
+ * `source` is a LOCAL FILE PATH for anything queued through the app — the photos
+ * are copied to disk at submit time (server/media-store.mjs ensureJobImages)
+ * so a job never depends on Shopee still serving the original at run time. An
+ * http(s) URL is still accepted, for the fallback when a local copy has gone
+ * missing and for the one-off "ทดสอบสร้างรูป" path.
+ */
+export async function uploadReferenceImage(accessToken, projectId, source, signal) {
+  let buf;
+  if (/^https?:/i.test(source)) {
+    const imgRes = await tracedFetch("fetchReferenceImage", source, { signal });
+    if (!imgRes.ok) throw new Error(`could not fetch reference image (HTTP ${imgRes.status}): ${source}`);
+    buf = Buffer.from(await imgRes.arrayBuffer());
+  } else {
+    try {
+      buf = readFileSync(source);
+    } catch (err) {
+      throw new Error(`could not read reference image ${source}: ${err.message || err}`);
+    }
+  }
   const imageBytes = buf.toString("base64");
 
   const data = await sandboxPost("uploadImage", `${SANDBOX_BASE}/flow/uploadImage`, accessToken, {
@@ -225,8 +243,7 @@ const ASPECT_TO_IMAGE_RATIO = {
  * observed live by ref1 but its poll contract for IMAGES specifically is not
  * confirmed here, so that case surfaces as a clear error rather than a guess.
  */
-export async function generateImage({ accessToken, projectId, recaptchaToken, prompt, aspect, model, referenceMediaIds = [], signal }) {
-  const seed = Math.floor(Math.random() * 1_000_000);
+export async function generateImage({ accessToken, projectId, recaptchaToken, prompt, aspect, model, referenceMediaIds = [], seed = randomSeed(), signal }) {
   const imageInputs = referenceMediaIds.filter(Boolean).map((name) => ({ imageInputType: "IMAGE_INPUT_TYPE_REFERENCE", name }));
   const ctx = clientContext(recaptchaToken, projectId);
   const body = {
@@ -260,12 +277,54 @@ const ASPECT_TO_VIDEO_RATIO = {
 };
 
 /**
- * Submit a Reference-to-Video generation (Omni Flash / Veo R2V Lite — the models
- * that take product photos directly as reference images). Returns the pending
- * media name to poll.
+ * Pull the workflowId out of a video-submit reply.
+ *
+ * A submitted clip carries TWO ids and they are not interchangeable: the media name
+ * (what pollStatus/resolveVideoUrl take) and the workflowId (what Flow keys a Scene
+ * on — createFlowScene below). Only the second can start an extended chain, and the
+ * submit reply is the only place it appears: the poll reply does not carry one, so a
+ * client that throws the submit reply away has lost it for good.
+ *
+ * Every read below is a port, none of it a guess:
+ *   * `workflows[0].workflowId`, then `workflows[0].name`, then a deep `workflowId`
+ *     — the sibling BlueSPite/Blue SP_ai client reads exactly that chain off these
+ *     same two endpoints (its server/flow-client.mjs:371-372 and :412-413).
+ *   * `workflow_id` — the reference reads the SAME submit result through
+ *     pickFlowValue(result, ["workflowId", "workflow_id"]) one layer up, in its
+ *     runner (its server/runner.mjs:958-981). Our runner has no such helper, so the
+ *     snake_case spelling the reference accepts has to be accepted here or this port
+ *     quietly drops half of what the shipping pair handles.
+ *
+ * A missing workflowId is deliberately NOT an error here: only the extended chain
+ * needs one, and failing an ordinary submit over a field its clip never uses would
+ * break every job that is not extended. The absence is reported where it actually
+ * blocks something — createFlowScene(), by name, in Thai.
  */
-export async function submitR2V({ accessToken, projectId, recaptchaToken, prompt, videoModel, aspect, referenceMediaIds, signal }) {
-  const seed = Math.floor(Math.random() * 1_000_000);
+function workflowIdOf(data) {
+  const workflow = Array.isArray(data?.workflows) ? data.workflows[0] : data?.workflows;
+  return String(
+    workflow?.workflowId || workflow?.name
+    || deepFind(data, "workflowId") || deepFind(data, "workflow_id") || "",
+  ).trim();
+}
+
+/**
+ * Submit a Reference-to-Video generation (Omni Flash / Veo R2V Lite — the models
+ * that take product photos directly as reference images).
+ *
+ * This "…Detailed" name holds the whole implementation; submitR2V() below is a
+ * one-line delegate returning only the media name. Two names rather than one
+ * changed return type: the bare string is what the existing caller assigns to
+ * `mediaName` (server/runner.mjs:911-923, used at :927 and :942), and returning an
+ * object from the old name would keep working right up to the point where the media
+ * name lands in the checkpoint file as "[object Object]" — a silent break of the one
+ * record that survives a crash mid-generation. So callers opt IN to the extra fields
+ * by calling the longer name, and there is exactly one body, so the two cannot drift.
+ *
+ * @returns {Promise<{mediaName:string, workflowId:string, seed:number}>}
+ *          `workflowId` is "" when Flow sent none — see workflowIdOf() above.
+ */
+export async function submitR2VDetailed({ accessToken, projectId, recaptchaToken, prompt, videoModel, aspect, referenceMediaIds, seed = randomSeed(), signal }) {
   const body = {
     mediaGenerationContext: {
       batchId: crypto.randomUUID(),
@@ -287,7 +346,7 @@ export async function submitR2V({ accessToken, projectId, recaptchaToken, prompt
   const data = await sandboxPost("submitR2V", `${SANDBOX_BASE}/video:batchAsyncGenerateVideoReferenceImages`, accessToken, body, signal);
   const mediaName = data?.media?.[0]?.name || deepFind(data, "name");
   if (!mediaName) throw new Error("Flow returned no media name for the submitted job");
-  return mediaName;
+  return { mediaName, workflowId: workflowIdOf(data), seed };
 }
 
 /**
@@ -297,9 +356,12 @@ export async function submitR2V({ accessToken, projectId, recaptchaToken, prompt
  * nothing in the catalog does first→last-frame transitions. Poll/resolve are shared
  * with R2V (same batchCheckAsyncVideoGenerationStatus + media.getMediaUrlRedirect —
  * confirmed: ref1's poll_video is one function used by both paths).
+ *
+ * Same "…Detailed" split as submitR2VDetailed above, for the same reason.
+ *
+ * @returns {Promise<{mediaName:string, workflowId:string, seed:number}>}
  */
-export async function startVideoFromImage({ accessToken, projectId, recaptchaToken, prompt, videoModel, aspect, startImageMediaId, signal }) {
-  const seed = Math.floor(Math.random() * 1_000_000);
+export async function startVideoFromImageDetailed({ accessToken, projectId, recaptchaToken, prompt, videoModel, aspect, startImageMediaId, seed = randomSeed(), signal }) {
   const body = {
     mediaGenerationContext: {
       batchId: crypto.randomUUID(),
@@ -319,8 +381,112 @@ export async function startVideoFromImage({ accessToken, projectId, recaptchaTok
   const data = await sandboxPost("startVideoFromImage", `${SANDBOX_BASE}/video:batchAsyncGenerateVideoStartImage`, accessToken, body, signal);
   const mediaName = data?.media?.[0]?.name || deepFind(data, "name");
   if (!mediaName) throw new Error("Flow returned no media name for the submitted job");
-  return mediaName;
+  return { mediaName, workflowId: workflowIdOf(data), seed };
 }
+
+// The media name alone, for the callers that only ever poll it — server/runner.mjs's
+// non-extended path is the only one today. Deliberately kept as thin delegates with
+// NO body of their own: a second copy of the request builder is a second place for a
+// seed to be re-rolled (tools/check-flowseed.mjs section 3 exists because that
+// happened once), and a second place for a request shape to drift out of sync.
+//
+// These stay until the last string caller is gone. When the runner has moved to the
+// "…Detailed" pair for both branches, these two have no callers left and should be
+// deleted in that same change rather than lingering as a second way to do it.
+export async function submitR2V(options) {
+  return (await submitR2VDetailed(options)).mediaName;
+}
+export async function startVideoFromImage(options) {
+  return (await startVideoFromImageDetailed(options)).mediaName;
+}
+
+// ------------------------------------------------------------------ extended chain
+//
+// "ต่อเนื่อง" hands Flow the PREVIOUS CLIP and asks it to keep going from that
+// clip's last frame. It takes two steps, and only ONE of them can be a Node call:
+//
+//   1. create a Scene from the FIRST clip's workflowId — a plain Bearer-authenticated
+//      sandbox REST call, so it lives here (createFlowScene below).
+//   2. submit the extend itself — an in-page Boq RPC, so it does NOT live here;
+//      see the block after createFlowScene for why.
+//
+// Both shapes are taken from the sibling BlueSPite/Blue SP_ai project, which ships
+// this exact pair against these exact two hosts (its server/flow-client.mjs:209
+// `createScene`, its server/runner.mjs:169 `submitExtendedVideo`). Nothing here is
+// inferred from the endpoints this file already had — guessing a fourth
+// `video:batchAsync…` sibling is precisely how `project.createProject` came to be
+// called for months while answering 404.
+
+/**
+ * Create the Flow Scene an extended chain hangs off.
+ *
+ * `workflowId` is the one the FIRST clip's generation returned, not that clip's
+ * media name — two different strings, and the reference asserts on it by name
+ * (its flow-client.mjs:212 `required(workflowId, "workflowId")`), so this checks it
+ * by name too rather than letting Flow answer with a shape error nobody can read.
+ *
+ * Where a caller gets one: submitR2VDetailed() / startVideoFromImageDetailed()
+ * return it under this exact key, so the first clip's result feeds straight in.
+ * Passing that clip's mediaName/primaryMediaId here instead is the mistake this
+ * argument name is spelled out to prevent — Flow keys a Scene on the workflow, and
+ * a media id in this slot buys a wasted round trip and an unreadable shape error.
+ *
+ * No reCAPTCHA token: the reference's createScene takes none and its runner does not
+ * mint one around this step (its runner.mjs:1095 wraps the call in rate-limit retry
+ * only, unlike every submit, which goes through its captcha wrapper).
+ *
+ * @returns {Promise<{projectId:string, sceneId:string, primaryMediaId:string, workflowId:string}>}
+ */
+export async function createFlowScene({ accessToken, projectId, workflowId, signal } = {}) {
+  if (!accessToken) throw new Error("สร้าง Scene ของโหมดต่อเนื่องไม่ได้: ไม่มี accessToken");
+  if (!projectId) throw new Error("สร้าง Scene ของโหมดต่อเนื่องไม่ได้: ไม่มี projectId");
+  if (!workflowId) throw new Error("สร้าง Scene ของโหมดต่อเนื่องไม่ได้: ไม่มี workflowId ของคลิปแรก");
+
+  const data = await sandboxPost(
+    "createFlowScene",
+    `${SANDBOX_BASE}/flow/projects/${encodeURIComponent(projectId)}/scenes`,
+    accessToken,
+    { workflowIds: [workflowId] },
+    signal,
+  );
+
+  // Both casings are read because the sandbox answers proto-JSON and which spelling
+  // arrives depends on the field mask Flow applied; the reference reads both
+  // (its flow-client.mjs:220-222) and this is a port of that, not a new opinion.
+  let sceneId = String(deepFind(data, "sceneId") || deepFind(data, "scene_id") || "").trim();
+  let primaryMediaId = String(
+    deepFind(data, "primaryMediaId") || deepFind(data, "primary_media_id") || deepFind(data, "mediaId") || "",
+  ).trim();
+  // deepFind only matches KEYS, so a bare positional array reaches it as nothing at
+  // all. The reference carries this fallback (its flow-client.mjs:224-227); dropping
+  // a branch the shipping client has is not something this file can verify away.
+  if (Array.isArray(data)) {
+    if (!sceneId && typeof data[0] === "string") sceneId = data[0].trim();
+    if (!primaryMediaId && typeof data[1] === "string") primaryMediaId = data[1].trim();
+  }
+  if (!sceneId) {
+    // failureReason() first: an RAI/quota refusal answers 200 with the reason buried
+    // several levels deep, and "no sceneId" alone would throw that away.
+    const reason = failureReason(data);
+    throw new Error(`Flow ไม่คืน sceneId สำหรับโหมดต่อเนื่อง${reason ? ` — ${reason}` : ""}`
+      + ` — response: ${JSON.stringify(data ?? null).slice(0, 400)}`);
+  }
+  return { projectId, sceneId, primaryMediaId, workflowId };
+}
+
+// There is no submitExtendedVideo here, and there cannot be one. The extend submit
+// is not a sandbox REST call at all: it is flow.google.com's Boq `batchexecute` RPC
+// `fZytfe`, whose request carries the three tokens that exist only inside the loaded
+// page (`at`/SNlM0e, `f.sid`/FdrFJe, `bl`/cfb2h) plus a `source-path` of
+// /project/{projectId}/scene/{sceneId}. Node holds none of them, so the call is made
+// BY THE PAGE through the extension — the runner sends ACTION.FLOW_EXTEND_SUBMIT and
+// the extension runs the RPC in the Flow tab, exactly the division of labour room
+// creation already uses above. (Reference: its server/runner.mjs:169 forwards to
+// ext.command(ACTION.FLOW_EXTEND_SUBMIT, …); its extension/src/background.js
+// submitFlowExtendInPage builds the fZytfe payload.)
+//
+// Kept as a comment rather than deleted quietly, because "why is the second half of
+// Extended missing from the Flow client" is the question the next reader will have.
 
 // ------------------------------------------------------------------ poll + resolve
 /** One status check (the caller owns the poll loop/cadence). */

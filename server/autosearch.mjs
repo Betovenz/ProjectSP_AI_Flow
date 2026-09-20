@@ -22,7 +22,7 @@ import * as store from "./store.mjs";
 import * as ext from "./ext-link.mjs";
 import * as shopee from "./shopee.mjs";
 import * as ai from "./ai.mjs";
-import { raiseHalt, isHalted } from "./shopee-halt.mjs";
+import { raiseHalt, isHalted, isVerify } from "./shopee-halt.mjs";
 
 const SEARCH_LIMIT = 60;          // one Shopee search page
 const KEYWORD_GAP_MS = 900;       // between keywords; per-product spacing is the runner's job
@@ -62,6 +62,7 @@ export function rejectReason(item, f) {
 function readFilters() {
   const r = store.settings().remix || {};
   return {
+    maxPerKeyword: Math.max(0, Number(r.maxPerKeyword) || 0),
     minCommission: Number(r.minCommission) || 0,
     minMonthlySold: Number(r.minMonthlySold) || 0,
     minPrice: Number(r.minPrice) || 0,
@@ -171,11 +172,18 @@ export async function autosearch({ keywords, onProgress = () => {}, shouldStop =
       }
       row.passed = passing.length;
 
-      // Everything that passed goes in. There used to be a per-keyword cap on top
-      // of the filters, which meant a keyword could produce 40 products the
-      // operator had asked for and queue 10 of them. The filters are the place to
-      // say "fewer"; SEARCH_LIMIT (one search page) is the real ceiling.
-      const added = store.addClipJobs(passing.map((it) => ({
+      // A per-keyword cap, applied AFTER the filters so it limits what actually
+      // gets QUEUED rather than what got scanned. 0 = ไม่จำกัด and is the default:
+      // a cap throws away products that already passed every condition, which is
+      // only right when the operator asked for it. SEARCH_LIMIT (one search page)
+      // is still the ceiling above this.
+      //
+      // Reported when it bites — "ผ่าน 40 · เข้าคิว 10" with no reason given reads
+      // exactly like the filters having cut 30.
+      const capped = f.maxPerKeyword > 0 ? passing.slice(0, f.maxPerKeyword) : passing;
+      row.cappedOut = passing.length - capped.length;
+
+      const added = store.addClipJobs(capped.map((it) => ({
         keyword,
         shopid: it.shopid,
         itemid: it.itemid,
@@ -190,11 +198,12 @@ export async function autosearch({ keywords, onProgress = () => {}, shouldStop =
       })));
       row.queued = added.length;
       queuedTotal += added.length;
-      store.log(`autosearch "${keyword}": สแกน ${row.scanned} · ผ่าน ${row.passed} · เข้าคิว ${row.queued}${row.skippedSeen ? ` · ข้ามที่เคยดึง ${row.skippedSeen}` : ""}`,
+      store.log(`autosearch "${keyword}": สแกน ${row.scanned} · ผ่าน ${row.passed} · เข้าคิว ${row.queued}${row.skippedSeen ? ` · ข้ามที่เคยดึง ${row.skippedSeen}` : ""}${row.cappedOut ? ` · เกินโควตาคำค้น ตัดออก ${row.cappedOut}` : ""}`,
         row.queued ? "info" : "warn", { stage: "autosearch.keyword", keyword, queued: row.queued });
     } catch (err) {
       row.error = err.message;
       store.log(`autosearch "${keyword}": ${err.message}`, "error", { stage: "autosearch.failed", keyword });
+      if (isVerify(err.message)) raiseHalt(err.message, "autosearch");
     }
 
     perKeyword.push(row);

@@ -1,4 +1,4 @@
-﻿// Flat-file store for GenClip. One JSON document, debounced atomic writes.
+// Flat-file store for GenClip. One JSON document, debounced atomic writes.
 //
 // Deliberately not a database: the whole working set is a few hundred products and
 // jobs on a single operator's machine, and a plain file keeps the app dependency-free
@@ -8,6 +8,11 @@
 import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { PROMPT_SET_KEYS, promptSetsFrom } from "../shared/prompt.mjs";
+import {
+  DEFAULT_VIDEO_MODEL, DEFAULT_IMAGE_MODEL, DEFAULT_TEXT_MODE, DEFAULT_CHARACTER_MODE,
+  DEFAULT_SCENE_MODE, DEFAULT_CONCURRENCY,
+} from "../shared/catalog.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // Overridable so a throwaway test bridge can point at its own file instead of
@@ -33,6 +38,25 @@ function emptyDb() {
       // remembers which one is live.
       activePresetId: "",
       autoRun: false,   // start the queue automatically when a job is submitted
+      // Posting defaults, shared by every Post Video page.
+      post: {
+        // How long a phone rests between two posts. "none" is the default and
+        // keeps the queue behaving as it always has; the two spaced options exist
+        // because posting a dozen clips back to back from one account in five
+        // minutes is the pattern that gets it limited.
+        spacing: "none",              // none | random8_20 | fixed15
+        caption: "",                  // prefilled into the caption box
+      },
+      // Set VDO Device: the rule that page applies when it spreads finished clips
+      // over the phones. Kept apart from `post` because it is not a property of a
+      // post job — it is what the spread button reads while BUILDING them, and the
+      // operator sets it once and leaves it.
+      spread: {
+        dest: "tiktok",     // shopee | tiktok — one spread targets one app
+        perDevice: 6,       // clips a phone may hold in the queue at once
+        mode: "even",       // even | rank | space — see spreadPlan() in bridge.mjs
+        unique: true,       // a clip goes to at most ONE phone
+      },
       // How many of a product's photos are sent to Flow as reference images
       // (1-3, see handleJobSubmit). Not how many are scraped — the scraper keeps
       // whatever Shopee returns.
@@ -68,6 +92,13 @@ function emptyDb() {
         ttsProvider: "google",    // google | openrouter
         ttsModel: "",
         ttsVoice: "",
+      },
+      tiktok: {
+        // Which channel the Showcase page is showing. Blank means "the first one
+        // with a live session" — resolved at read time rather than written on
+        // bind, so deleting the active channel cannot leave a dangling id.
+        activeAccountId: "",
+        hideOutOfStock: true,     // ปักตะกร้าของที่หมดไม่ได้ อยู่ในลิสต์ก็ไม่มีประโยชน์
       },
       // Merge Clip rules — defaults taken from the handoff design's rail.
       merge: {
@@ -118,6 +149,12 @@ function emptyDb() {
       remix: {
         keywords: "",             // one keyword per LINE — the page's main input
         videoCount: 6,            // clips per product, 1-20 (each is a download + an ffmpeg segment)
+        // How many products ONE keyword may queue, counted AFTER the filters.
+        // 0 = ไม่จำกัด, and that is the default: a cap silently throwing away
+        // products that already passed every condition is a surprise, so the
+        // operator has to ask for it. SEARCH_LIMIT (one search page) is still the
+        // hard ceiling above this. See server/autosearch.mjs.
+        maxPerKeyword: 0,
         // Hard cut-offs, same set ref4 filters on. 0/"" means "don't filter on this".
         minCommission: 0,         // %   — needs the affiliate offer list, see autosearch()
         minMonthlySold: 0,        // ชิ้น/เดือน
@@ -157,6 +194,29 @@ function emptyDb() {
     // repeat these" list, because a model asked twice for "keywords for Thai
     // Shopee" returns very nearly the same twenty both times.
     aiKeywords: [],
+    // The posting queue, shared by all three Post Video pages. One array, not
+    // three: a phone can only do one thing at a time, so Shopee and TikTok jobs
+    // aimed at the same device must queue against each other. `dest` says which
+    // page created the row and which runner picks it up.
+    postJobs: [],
+    // Where each finished video has been posted: { [filename]: { shopee: {...},
+    // tiktok: {...}, tiktokWeb: {...} } }. Keyed on the FILENAME because that is
+    // the library's identity — the file is the thing, and a job row may not exist.
+    videoPosts: {},
+    // Android phones the operator has registered, in the order they should be
+    // used. ADB only knows serials; everything human about a device — its name,
+    // which shop it posts for, whether it is paused — lives here.
+    devices: [],
+    // TikTok channels the operator has bound, newest first. Each row carries the
+    // account's SESSION COOKIES — see tiktokAccounts() below for why they live
+    // here and what that means.
+    tiktokAccounts: [],
+    // Showcase products, per channel: { [accountId]: {items, total, available,
+    // outOfStock, pages, partial, pulledAt} }. Kept out of `products` because
+    // these are TikTok product ids, not Shopee shopid/itemid pairs — putting them
+    // in the same array would give every consumer of products() rows whose
+    // shopid/itemid are empty strings.
+    tiktokShowcase: {},
     clipPresets: [],// saved keyword + filter sets
     products: [],   // scanned product records
     searches: [],   // recent keyword searches (most recent first, capped)
@@ -256,9 +316,10 @@ export function updateSettings(patch = {}) {
   const prev = {
     rank: s.settings.rank, filters: s.settings.filters,
     merge: s.settings.merge, ai: s.settings.ai, remix: s.settings.remix,
+    post: s.settings.post, spread: s.settings.spread,
   };
   s.settings = { ...s.settings, ...patch };
-  for (const key of ["rank", "filters", "merge", "ai", "remix"]) {
+  for (const key of ["rank", "filters", "merge", "ai", "remix", "post", "spread"]) {
     if (patch[key]) s.settings[key] = { ...prev[key], ...patch[key] };
   }
   // `ai.keys` is a partial one level deeper — saving one provider's key must not
@@ -280,30 +341,41 @@ export function updateSettings(patch = {}) {
 // scene count — server/runner.mjs generates one image+video per entry and merges
 // them, so adding a scene row here is what "จำนวนฉาก" means.
 //
-// Scene roles are the handoff design's HOOK/DEMO/PROOF/CTA labels. They are not
-// sent to Flow as-is: a scene's `text` is appended to that scene's prompt as
-// operator guidance (shared/prompt.mjs's extraPrompt), so an empty text means
-// "no extra steer for this scene", not a broken job.
+// Scene roles label each clip; the editable prompt for that scene lives in sceneVideoPrompts.
 export const SCENE_ROLES = ["HOOK", "DEMO", "PROOF", "CTA"];
 
 export function defaultScene(index = 0) {
-  return { role: SCENE_ROLES[index] || "EXTRA", text: "" };
+  return { role: SCENE_ROLES[index] || "EXTRA" };
 }
 
 export function defaultPreset(name = "ชุดเริ่มต้น") {
   return {
     id: `p${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`,
     name,
-    // Image-then-video (I2V) — matches ref6's own primary "Clip 8s" flow; see
-    // shared/catalog.mjs's header comment for why this is the default over R2V.
-    videoModel: "veo_3_1_i2v_lite",
-    imageModel: "NARWHAL",
+    // Mirrors shared/catalog.mjs DEFAULT_* — the operator's chosen starting
+    // point (free Veo Lite, 2 separate scenes, one shared character, 10 at once).
+    videoModel: DEFAULT_VIDEO_MODEL,
+    imageModel: DEFAULT_IMAGE_MODEL,
     aspect: "portrait",
-    textMode: "withText",   // "withText" | "noText", see shared/catalog.mjs TEXT_MODES
-    concurrency: 1,         // 1-150 jobs at once; see shared/catalog.mjs CONCURRENT_SAFE_MODELS
-    direction: {},          // field -> value ("" | id | "custom:text"), see shared/catalog.mjs
+    textMode: DEFAULT_TEXT_MODE,   // "withText" | "noText", see shared/catalog.mjs TEXT_MODES
+    // "random" (no character image) | "same" (generate one portrait first and
+    // reference it from every scene) — shared/catalog.mjs CHARACTER_MODES
+    characterMode: DEFAULT_CHARACTER_MODE,
+    // "separate" (เจนแยกแล้วต่อไฟล์) | "extended" (ต่อจากคลิปก่อนหน้า, สูงสุด 3 ฉาก)
+    // — shared/catalog.mjs SCENE_MODES. The scene COUNT and the running time mean
+    // the same thing in both; only how the clips are produced changes.
+    sceneMode: DEFAULT_SCENE_MODE,
+    concurrency: DEFAULT_CONCURRENCY,   // 1-150 jobs at once, any model — shared/catalog.mjs
+    // field -> value ("" | id | "custom:text"), see shared/catalog.mjs STYLE_OPTIONS
+    direction: { videoStyle: "department-store", character: "young-woman" },
+    textRulesPrompt: "",
+    speechRulesPrompt: "",
     extraPrompt: "",
-    scenes: [defaultScene(0)],
+    imageContentPrompt: "",
+    imageTextPrompt: "",
+    imageMandatoryPrompt: "",
+    sceneVideoPrompts: [],
+    scenes: [defaultScene(0), defaultScene(1)],
     updatedAt: Date.now(),
   };
 }
@@ -339,9 +411,14 @@ export function updatePreset(id, patch = {}) {
   // `direction` arrives as a partial (one dropdown changed) — merge rather than
   // replace, same convention updateSettings() uses for its own nested objects.
   if (patch.direction) next.direction = { ...s.presets[idx].direction, ...patch.direction };
+  Object.assign(next, promptSetsFrom(next));
+  for (const key of PROMPT_SET_KEYS) next[key] = next[key].slice(0, 5000);
+  next.sceneVideoPrompts = (Array.isArray(next.sceneVideoPrompts) ? next.sceneVideoPrompts : [])
+    .slice(0, 10).map((value) => String(value || "").slice(0, 5000));
+  for (const key of ["autotikPromptOverrides", "imagePromptTemplate", "videoPromptTemplate",
+    "extendedVideoPromptTemplate", "characterPromptTemplate"]) delete next[key];
   if (patch.scenes) next.scenes = patch.scenes.map((sc, i) => ({
     role: String(sc?.role || defaultScene(i).role).slice(0, 20),
-    text: String(sc?.text || "").slice(0, 2000),
   }));
   if (!next.scenes.length) next.scenes = [defaultScene(0)];
   s.presets[idx] = next;
@@ -423,6 +500,49 @@ export function log(msg, level = "info", meta = null) {
 
 export function logTail(n = 120) {
   return load().log.slice(-n);
+}
+
+// ── adb log ────────────────────────────────────────────────────────────────
+// A SEPARATE ring buffer, not a filter over the main log. Two reasons, and the
+// handoff asks for the same split (`ring buffer แยกช่อง (system / adb)`):
+//
+//   Volume. One posting run issues dozens of adb commands. Interleaved into the
+//   main log they bury everything the operator queued the job to see.
+//
+//   Lifetime. This is a live tail of a tool, not a record of what the app did, so
+//   it is deliberately NOT persisted — it starts empty every run and never grows
+//   `data/genclip.json`, which the main log does.
+const ADB_LOG_MAX = 300;
+const adbRing = [];
+
+export function logAdb(msg, level = "info") {
+  const entry = { ts: Date.now(), level, msg: String(msg) };
+  adbRing.push(entry);
+  if (adbRing.length > ADB_LOG_MAX) adbRing.splice(0, adbRing.length - ADB_LOG_MAX);
+  return entry;
+}
+
+export function adbLogTail(n = 60) {
+  return adbRing.slice(-n);
+}
+
+// ── TikTok scan progress ────────────────────────────────────────────────────
+// A scan opens a browser tab, may wait on a person, then calls TikTok's APIs — it
+// can legitimately take a minute, and the button that starts it used to give no
+// sign of life until it was over. This is what the page reads to say which of
+// those it is doing.
+//
+// In memory, never persisted: a phase that outlived a restart would describe work
+// that is not happening. It starts empty every run, which is the truth.
+let scanState = { running: false, phase: "", detail: "", at: 0, done: 0, total: 0, found: 0, error: "" };
+
+export function tiktokScan() {
+  return { ...scanState };
+}
+
+export function setTiktokScan(patch = {}) {
+  scanState = { ...scanState, ...patch, at: Date.now() };
+  return { ...scanState };
 }
 
 export function clearLog() {
@@ -871,6 +991,362 @@ export function markSeenItem(itemid) {
   if (s.seenItems.includes(id)) return;
   s.seenItems.push(id);
   if (s.seenItems.length > 5000) s.seenItems.splice(0, s.seenItems.length - 5000);
+  persist();
+}
+
+// -------------------------------------------------------------- post queue
+/** Where a post job is headed. Mirrors the three Post Video pages. */
+export const POST_DEST = {
+  SHOPEE: "shopee",         // Shopee app on an ADB device
+  TIKTOK: "tiktok",         // TikTok app on an ADB device
+  TIKTOK_WEB: "tiktokWeb",  // tiktok.com in the operator's Chrome
+};
+
+export const POST_STATUS = {
+  QUEUED: "queued",
+  RUNNING: "running",
+  DONE: "done",
+  FAILED: "failed",
+  CANCELLED: "cancelled",
+  /** Reached the device/browser but stopped for a human: a captcha, a login, a
+   *  Post button that never enabled. Deliberately NOT `failed` — retrying it
+   *  changes nothing until a person does something, and burying it in the failed
+   *  pile is how an operator ends up retrying the same wall fifty times. */
+  NEEDS_ATTENTION: "attention",
+};
+
+const MAX_POST_JOBS = 2000;
+
+export function postJobs() {
+  const s = load();
+  if (!Array.isArray(s.postJobs)) s.postJobs = [];
+  return s.postJobs;
+}
+
+export function postJob(id) {
+  return postJobs().find((j) => j.id === String(id)) || null;
+}
+
+export function addPostJobs(list = []) {
+  const s = load();
+  postJobs();
+  const added = [];
+  for (const item of list) {
+    if (!item.videoId || !item.dest) continue;
+    const job = {
+      id: `pj_${Date.now().toString(36)}_${added.length}_${Math.floor(Math.random() * 1e4).toString(36)}`,
+      dest: item.dest,
+      videoId: item.videoId,        // library filename
+      videoPath: item.videoPath || "",   // absolute path — the ADB destinations push this
+      videoUrl: item.videoUrl || "",     // /media/... — for the app's own preview
+      // Absolute http URL. The TikTok WEB destination fetches the clip from inside
+      // a tiktok.com page, where a bare /media/... resolves against tiktok.com and
+      // 404s, so that one needs the full origin.
+      mediaUrl: item.mediaUrl || "",
+      title: item.title || item.videoId,
+      caption: item.caption || "",
+      hashtags: item.hashtags || [],
+      productId: item.productId || "",
+      productCta: item.productCta || "",
+      serial: item.serial || "",     // ADB destinations only
+      finalize: item.finalize || "",
+      status: POST_STATUS.QUEUED,
+      note: "",
+      createdAt: Date.now(),
+      startedAt: 0,
+      endedAt: 0,
+      attempts: 0,
+    };
+    s.postJobs.unshift(job);
+    added.push(job);
+  }
+  // Trim only FINISHED rows — a queue that drops pending work to stay under a cap
+  // silently loses jobs the operator is waiting on.
+  while (s.postJobs.length > MAX_POST_JOBS) {
+    const i = s.postJobs.findLastIndex((j) => [POST_STATUS.DONE, POST_STATUS.FAILED, POST_STATUS.CANCELLED].includes(j.status));
+    if (i < 0) break;
+    s.postJobs.splice(i, 1);
+  }
+  persist();
+  return added;
+}
+
+export function updatePostJob(id, patch) {
+  const s = load();
+  postJobs();
+  const job = s.postJobs.find((j) => j.id === String(id));
+  if (!job) return null;
+  Object.assign(job, patch);
+  persist();
+  return job;
+}
+
+export function removePostJobs(ids = []) {
+  const s = load();
+  postJobs();
+  const drop = new Set(ids.map(String));
+  const before = s.postJobs.length;
+  s.postJobs = s.postJobs.filter((j) => !drop.has(j.id));
+  persist();
+  return before - s.postJobs.length;
+}
+
+export function clearPostJobs(statuses = []) {
+  const s = load();
+  postJobs();
+  const drop = new Set(statuses);
+  const before = s.postJobs.length;
+  s.postJobs = s.postJobs.filter((j) => !drop.has(j.status));
+  persist();
+  return before - s.postJobs.length;
+}
+
+/**
+ * Jobs left running by a bridge that no longer exists.
+ *
+ * Back to QUEUED rather than failed: nothing was lost — the phone or the browser
+ * simply never got its answer — and the whole point of a persisted queue is that
+ * closing the app mid-run is not a decision to abandon the run. Same rule the
+ * clip queue already uses.
+ */
+export function reconcileOrphanedPostJobs() {
+  const s = load();
+  postJobs();
+  let n = 0;
+  for (const job of s.postJobs) {
+    if (job.status !== POST_STATUS.RUNNING) continue;
+    job.status = POST_STATUS.QUEUED;
+    job.note = "ค้างจากรอบก่อน — กลับเข้าคิวแล้ว";
+    job.startedAt = 0;
+    n += 1;
+  }
+  if (n) persist();
+  return n;
+}
+
+// ------------------------------------------------------------- video posting
+export function videoPosts() {
+  const s = load();
+  if (!s.videoPosts || typeof s.videoPosts !== "object") s.videoPosts = {};
+  return s.videoPosts;
+}
+
+/**
+ * Record one clip going out to one destination.
+ *
+ * Per-destination, not a single boolean: the same video legitimately goes to
+ * Shopee and to TikTok, and posting it to the second is not a re-post of the
+ * first. Collapsing them would make the page say "posted" and give the operator
+ * no way to tell which half is done.
+ */
+export function recordVideoPost(fileName, where, extra = {}) {
+  const s = load();
+  videoPosts();
+  const row = s.videoPosts[fileName] || (s.videoPosts[fileName] = {});
+  row[where] = { at: Date.now(), ...extra };
+  persist();
+  return row;
+}
+
+export function clearVideoPost(fileName) {
+  const s = load();
+  videoPosts();
+  delete s.videoPosts[fileName];
+  persist();
+}
+
+// ------------------------------------------------------------------- devices
+/**
+ * Registered Android devices.
+ *
+ * Keyed on the ADB serial, which is the only identifier that survives a reboot,
+ * a rename and a cable swap. Everything else on the row is the operator's:
+ * `name` (ADB gives you a serial and, if you are lucky, a model), `sort` (the
+ * order jobs are handed out in) and `paused`.
+ *
+ * `state` is NOT stored — it is whatever `adb devices` says right now. Persisting
+ * it would mean the page can show "online" for a phone that was unplugged while
+ * the app was closed, which is the one thing this page exists to tell the truth
+ * about. ref9 keeps the same split (`refresh_statuses` writes status from a live
+ * scan, never from the record).
+ */
+export function devices() {
+  const s = load();
+  if (!Array.isArray(s.devices)) s.devices = [];
+  return s.devices;
+}
+
+export function device(serial) {
+  return devices().find((d) => d.serial === String(serial)) || null;
+}
+
+export function upsertDevice(record) {
+  const s = load();
+  devices();
+  const serial = String(record.serial || "").trim();
+  if (!serial) throw new Error("device ต้องมี serial");
+  const idx = s.devices.findIndex((d) => d.serial === serial);
+  const now = Date.now();
+  const merged = {
+    name: "",
+    note: "",
+    // Which app account is signed in ON THE PHONE. Typed by the operator, because
+    // nothing in adb can read it: the Shopee and TikTok apps do not expose the
+    // signed-in user to any shell command that does not need root. It is stored
+    // rather than guessed so the posting queue can at least SHOW which account a
+    // clip is about to go out as.
+    account: "",
+    paused: false,
+    // Set VDO Device. `spreadOff` takes a phone out of the spread without pausing
+    // it — a paused phone refuses work it already has, this one just stops being
+    // handed more. `limit` of 0 means "use the page's per-device number".
+    spreadOff: false,
+    limit: 0,
+    sort: idx >= 0 ? s.devices[idx].sort : s.devices.length,
+    ...(idx >= 0 ? s.devices[idx] : {}),
+    ...record,
+    serial,
+    seenAt: now,
+    addedAt: idx >= 0 ? s.devices[idx].addedAt : now,
+  };
+  if (idx >= 0) s.devices[idx] = merged;
+  else s.devices.push(merged);
+  persist();
+  return merged;
+}
+
+export function deleteDevice(serial) {
+  const s = load();
+  devices();
+  const before = s.devices.length;
+  s.devices = s.devices.filter((d) => d.serial !== String(serial));
+  persist();
+  return before !== s.devices.length;
+}
+
+/** Reorder by an explicit list of serials. Anything not named keeps its place at
+ *  the end, so a stale drag from another window cannot drop a device. */
+export function reorderDevices(serials = []) {
+  const s = load();
+  devices();
+  const rank = new Map(serials.map((x, i) => [String(x), i]));
+  s.devices.sort((a, b) => (rank.get(a.serial) ?? 1e9) - (rank.get(b.serial) ?? 1e9));
+  s.devices.forEach((d, i) => { d.sort = i; });
+  persist();
+  return s.devices;
+}
+
+// ---------------------------------------------------------- tiktok channels
+/**
+ * TikTok channels ("ช่อง") the operator has bound, and their showcase pulls.
+ *
+ * Each row carries the account's SESSION COOKIES. That is what makes a channel
+ * picker possible at all: one Chrome profile can only be signed into one TikTok
+ * account at a time, so pulling channel B's showcase while Chrome is on channel A
+ * means replaying B's cookies from somewhere. ref8 solves it the same way — its
+ * extension harvests the cookies and hands them to the server, which then calls
+ * TikTok itself (`needsServerAccountFetch: true` in runGetTikTokProfiles).
+ *
+ * The cost is real and must not be hidden: `data/genclip.json` is plaintext, so
+ * anyone who can read that file can sign in as these accounts. Same exposure the
+ * AI keys already have, but a stolen API key costs money while a stolen TikTok
+ * session is the operator's storefront. Two consequences enforced elsewhere:
+ * `publicAccounts()` below is what the UI gets (never `cookies`), and the
+ * snapshot must use it.
+ */
+export function tiktokAccounts() {
+  const s = load();
+  if (!Array.isArray(s.tiktokAccounts)) s.tiktokAccounts = [];
+  return s.tiktokAccounts;
+}
+
+/** Everything about the channels EXCEPT the cookies. This is the shape the UI
+ *  and the SSE snapshot are allowed to see.
+ *
+ *  `tokens` is stripped for the same reason `cookies` is, and it is easy to miss
+ *  because it looks like metadata: it holds msToken AND a copy of sessionid, so a
+ *  row that dropped only `cookies` would still put the session on the wire. */
+export function publicTiktokAccounts() {
+  return tiktokAccounts().map(({ cookies, tokens, ...rest }) => ({
+    ...rest,
+    // Presence, not content — enough to draw the status dot and to say "log in
+    // again", without ever putting a session token on the wire.
+    hasSession: Array.isArray(cookies) && cookies.length > 0,
+  }));
+}
+
+export function tiktokAccount(id) {
+  return tiktokAccounts().find((a) => a.id === String(id)) || null;
+}
+
+/**
+ * Add or refresh one channel. Keyed on the TikTok account id, so re-binding an
+ * account the operator already has REPLACES its session rather than adding a
+ * second row that will drift out of date.
+ */
+export function upsertTiktokAccount(record) {
+  const s = load();
+  tiktokAccounts();
+  const id = String(record.id || "").trim();
+  if (!id) throw new Error("tiktok account ต้องมี id");
+  const now = Date.now();
+  const idx = s.tiktokAccounts.findIndex((a) => a.id === id);
+  const merged = {
+    ...(idx >= 0 ? s.tiktokAccounts[idx] : {}),
+    ...record,
+    id,
+    capturedAt: now,
+    boundAt: idx >= 0 ? s.tiktokAccounts[idx].boundAt : now,
+  };
+  if (idx >= 0) s.tiktokAccounts[idx] = merged;
+  else s.tiktokAccounts.unshift(merged);
+  persist();
+  return merged;
+}
+
+/** Drop a channel and everything pulled with it — a showcase with no session
+ *  behind it can never be refreshed, so keeping it would just age silently. */
+export function deleteTiktokAccount(id) {
+  const s = load();
+  tiktokAccounts();
+  const before = s.tiktokAccounts.length;
+  s.tiktokAccounts = s.tiktokAccounts.filter((a) => a.id !== String(id));
+  if (s.tiktokShowcase) delete s.tiktokShowcase[String(id)];
+  if (s.settings.tiktok?.activeAccountId === String(id)) s.settings.tiktok.activeAccountId = "";
+  persist();
+  return before !== s.tiktokAccounts.length;
+}
+
+/** Mark a session dead without throwing the channel away — the operator still
+ *  wants to see the row, with a red dot and a "log in again" button. */
+export function markTiktokSessionExpired(id, reason = "") {
+  const s = load();
+  const row = s.tiktokAccounts?.find((a) => a.id === String(id));
+  if (!row) return null;
+  row.cookies = [];
+  row.sessionError = String(reason || "session หมดอายุ");
+  persist();
+  return row;
+}
+
+// ------------------------------------------------------------- tiktok showcase
+export function tiktokShowcase(accountId) {
+  const s = load();
+  if (!s.tiktokShowcase || typeof s.tiktokShowcase !== "object") s.tiktokShowcase = {};
+  return s.tiktokShowcase[String(accountId)] || null;
+}
+
+export function setTiktokShowcase(accountId, pull) {
+  const s = load();
+  if (!s.tiktokShowcase || typeof s.tiktokShowcase !== "object") s.tiktokShowcase = {};
+  s.tiktokShowcase[String(accountId)] = { ...pull, pulledAt: Date.now() };
+  persist();
+  return s.tiktokShowcase[String(accountId)];
+}
+
+export function clearTiktokShowcase(accountId) {
+  const s = load();
+  if (s.tiktokShowcase) delete s.tiktokShowcase[String(accountId)];
   persist();
 }
 

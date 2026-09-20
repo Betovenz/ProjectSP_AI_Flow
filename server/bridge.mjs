@@ -15,18 +15,25 @@ import { createReadStream, writeFileSync, rmSync, mkdirSync, existsSync } from "
 import { basename, extname, join, normalize, dirname, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { ACTION, DEFAULT_PORT, PORT_SCAN_SPAN, JOB, SERVICE } from "../shared/protocol.mjs";
+import { ACTION, CHANNEL, DEFAULT_PORT, PORT_SCAN_SPAN, JOB, SERVICE } from "../shared/protocol.mjs";
 import {
   FLOW_IMAGE_MODELS, videoModelsForTier, videoModel, DEFAULT_VIDEO_MODEL,
   DEFAULT_IMAGE_MODEL, STYLE_OPTIONS, DIRECTION_FIELDS, ASPECTS_VIDEO,
-  TEXT_MODES, DEFAULT_TEXT_MODE, MAX_CONCURRENCY, DEFAULT_CONCURRENCY, CONCURRENT_SAFE_MODELS,
+  TEXT_MODES, DEFAULT_TEXT_MODE, MAX_CONCURRENCY, DEFAULT_CONCURRENCY,
+  CHARACTER_MODES, DEFAULT_CHARACTER_MODE, characterMode,
+  SCENE_MODES, DEFAULT_SCENE_MODE, MAX_EXTENDED_SCENES, sceneMode,
 } from "../shared/catalog.mjs";
-import { buildPrompt } from "../shared/prompt.mjs";
+import { buildPrompt, buildCharacterPrompt, resolveSceneVideoPrompt, promptSetsFrom } from "../shared/prompt.mjs";
 import * as store from "./store.mjs";
 import * as ext from "./ext-link.mjs";
+import * as tiktok from "./tiktok.mjs";
+import * as adb from "./adb.mjs";
+import * as library from "./library.mjs";
+import * as postRunner from "./post-runner.mjs";
 import * as shopee from "./shopee.mjs";
 import { startQueue, requestStop, runnerState, testGenerateImage, checkFlowConnection, cancelJob } from "./runner.mjs";
-import { genOrderNumber, MEDIA_DIR, downloadToFile, mediaUrlFor } from "./media-store.mjs";
+import { genOrderNumber, MEDIA_DIR, downloadToFile, mediaUrlFor, sourceOf, migrateLegacyMediaFolders } from "./media-store.mjs";
+import * as mediaStore from "./media-store.mjs";
 import { probe as probeFfmpeg, inspect } from "./ffmpeg.mjs";
 import { startMerge, stopMerge, cancelMergeJob, mergeState } from "./merge-runner.mjs";
 import * as aiKeys from "./ai.mjs";
@@ -184,6 +191,38 @@ function snapshot() {
     // so the placeholder can name the real default instead of one vendor's model
     // sitting under every vendor's select.
     aiModels: aiKeys.DEFAULT_MODEL,
+    // Channels and the current channel's showcase. `publicTiktokAccounts()` and
+    // not the raw rows: these go out over SSE on every state push, and the raw
+    // rows carry live TikTok session cookies.
+    tiktok: {
+      online: tiktok.online(),
+      accounts: tiktok.accounts(),
+      // One row per Chrome profile that has connected this run. The account table
+      // shows which browser each account came from, so the operator knows which
+      // window to go and fix when a session dies.
+      profiles: tiktok.profiles(),
+      activeAccountId: tiktok.activeAccountId(),
+      // What the scan is doing right now, for the progress line on the account page.
+      scan: store.tiktokScan(),
+      showcase: (() => {
+        const pull = tiktok.lastShowcase();
+        if (!pull) return null;
+        // Counts and flags only. The product array can be thousands of rows and
+        // would ride every state push; the page fetches it on demand instead.
+        const { products, ...rest } = pull;
+        return rest;
+      })(),
+    },
+    // Registered phones joined with whatever `adb devices` said on the last scan.
+    // The live half is deliberately not persisted — see store.devices().
+    adb: adbSnapshot(),
+    // Counts only. The row list is read from disk and can be hundreds of entries,
+    // and this snapshot goes out over SSE on every state change.
+    library: library.summary(),
+    post: {
+      jobs: store.postJobs().slice(0, 500),
+      runner: postRunner.postRunnerState(),
+    },
     tts: {
       providers: tts.TTS_PROVIDERS,
       voices: Object.fromEntries(tts.TTS_PROVIDERS.map((x) => [x, tts.voicesFor(x)])),
@@ -199,12 +238,16 @@ function snapshot() {
       directionFields: DIRECTION_FIELDS,
       styleOptions: STYLE_OPTIONS,
       textModes: TEXT_MODES,
+      characterModes: CHARACTER_MODES,
+      sceneModes: SCENE_MODES,
+      maxExtendedScenes: MAX_EXTENDED_SCENES,
       sceneRoles: store.SCENE_ROLES,
       maxConcurrency: MAX_CONCURRENCY,
-      concurrentSafeModels: CONCURRENT_SAFE_MODELS,
       defaults: {
         videoModel: DEFAULT_VIDEO_MODEL, imageModel: DEFAULT_IMAGE_MODEL,
         textMode: DEFAULT_TEXT_MODE, concurrency: DEFAULT_CONCURRENCY,
+        characterMode: DEFAULT_CHARACTER_MODE,
+        sceneMode: DEFAULT_SCENE_MODE,
       },
     },
   };
@@ -346,7 +389,7 @@ async function handleSearch(body) {
   // multiple is enough in practice and bounds the request: an unfiltered search
   // reads exactly what was asked for, a heavily filtered one reads up to the
   // endpoint's own ceiling.
-  const fetchCount = hasConds ? Math.min(want * 6, 200) : want;
+  const fetchCount = hasConds ? Math.min(want * 6, 120) : want;
 
   // WHERE to search is decided by the conditions, and by nothing else.
   //
@@ -691,9 +734,11 @@ function describeConditions(c) {
 async function handleScan(body) {
   const links = Array.isArray(body.links) ? body.links : shopee.splitLinks(body.text);
   if (!links.length) throw new Error("paste a product link first");
+  if (isHalted()) throw new Error("Shopee ขอให้ยืนยันตัวตน — ยืนยันในแท็บ Shopee ก่อนสแกนต่อ");
 
   const saved = [];
   const failed = [];
+  let halted = false;
   for (const link of links) {
     let parsed = shopee.parseProductLink(link);
 
@@ -722,9 +767,14 @@ async function handleScan(body) {
     } catch (err) {
       failed.push({ link, reason: err.message });
       store.log(`scan failed ${link}: ${err.message}`, "error");
+      if (isVerify(err.message)) {
+        raiseHalt(err.message, "สแกนสินค้า");
+        halted = true;
+        break;
+      }
     }
   }
-  return { saved, failed };
+  return { saved, failed, halted };
 }
 
 /**
@@ -732,7 +782,7 @@ async function handleScan(body) {
  * same values off a single global settings blob; the only behavioural change is
  * where they come from — every guard below is ported unchanged.
  */
-function handleJobSubmit(body) {
+async function handleJobSubmit(body) {
   const ids = Array.isArray(body.productIds) ? body.productIds : [body.productId].filter(Boolean);
   if (!ids.length) throw new Error("pick a product first");
 
@@ -742,23 +792,66 @@ function handleJobSubmit(body) {
   const model = videoModel(preset.videoModel || DEFAULT_VIDEO_MODEL);
   if (!model) throw new Error(`unknown model ${preset.videoModel}`);
 
-  // Above 1 concurrent queue, only R2V models are selectable (see runner.mjs's
-  // header comment) — I2V's extra generateImage() call roughly doubles Flow traffic
-  // per concurrent slot. This is GenClip's own risk-reduction call, inherited from
-  // ref1's BlueSPite layer, not from ref1's own upstream. "มีข้อความ" carries that
-  // same extra call for every model too, but concurrency is deliberately NOT gated
-  // on textMode — it is meant to work as a plain "how many slots at once" setting.
-  const concurrency = Math.max(1, Number(preset.concurrency) || 1);
+  // Concurrency is deliberately NOT read here. It is a runner setting, not a job
+  // field — server/runner.mjs takes it from the active preset when it opens lanes
+  // (and clamps the range there). Submitting used to read it only to refuse
+  // certain models above 1 slot; with that gone, the read was dead weight.
   const textMode = preset.textMode === "noText" ? "noText" : DEFAULT_TEXT_MODE;
-  if (concurrency > 1 && !CONCURRENT_SAFE_MODELS.includes(model.id)) {
-    throw new Error(`concurrency is set to ${concurrency} - only Omni Flash or Veo 3.1 Lite free are selectable at that setting (drop concurrency to 1 to use any other model)`);
-  }
 
   // The preset's scene rows ARE the scene count — one image+video per row, merged
   // at the end (server/runner.mjs). Copied onto the job so editing the preset
   // later never rewrites what an already-queued job is going to generate.
-  const scenePlan = (preset.scenes?.length ? preset.scenes : [store.defaultScene(0)])
-    .map((sc, i) => ({ role: sc.role || store.defaultScene(i).role, text: sc.text || "" }));
+  // Extended chains are capped by Flow, not by us: one clip can be extended twice.
+  // Clamped HERE rather than trusted from the editor, because a preset saved while
+  // the mode was "separate" can carry more scenes than the mode it is submitted
+  // under allows, and a job that quietly generates only some of its scenes is worse
+  // than one that says why.
+  const mode = sceneMode(preset.sceneMode);
+  const sceneCap = mode === "extended" ? MAX_EXTENDED_SCENES : 10;
+  const planned = (preset.scenes?.length ? preset.scenes : [store.defaultScene(0)]);
+  if (mode === "extended" && planned.length > sceneCap) {
+    store.log(`โหมดต่อเนื่องรองรับสูงสุด ${sceneCap} ฉาก — ตัดจาก ${planned.length} เหลือ ${sceneCap}`, "warn",
+      { stage: "queue.sceneCap" });
+  }
+  const scenePlan = planned.slice(0, sceneCap)
+    .map((sc, i) => ({ role: sc.role || store.defaultScene(i).role }));
+
+  // ── copy every reference photo to disk BEFORE anything is queued ──
+  //
+  // Generating used to read the Shopee CDN URL at run time, which made a job
+  // depend on Shopee still serving that exact file hours later — and re-fetch it
+  // on every Flow room switch. The photos are copied once, here, and the job
+  // carries paths. They are keyed by ORDER NUMBER so they belong to the job:
+  // deleting the product on the ค้นหาสินค้า page cannot take them away.
+  //
+  // This runs BEFORE the create loop on purpose: a batch that cannot fetch its
+  // photos should add NO jobs, rather than half a queue plus an error. And the
+  // failure lands at the moment the operator presses the button.
+  const refCount = Math.max(1, Math.min(3, Number(store.settings().refImages) || 3));
+  const plan = new Map();              // productId -> { orderNumber, files, urls }
+  try {
+    for (const productId of ids) {
+      let p = store.product(productId);
+      if (!p) {
+        const hit = (store.searches()[0]?.items || []).find((h) => h.id === productId);
+        if (hit) p = store.upsertProduct(shopee.productFromSearchHit(hit));
+      }
+      if (!p) continue;                // the create loop raises the real error
+      const urls = (body.referenceImages || p.images || []).slice(0, refCount);
+      const orderNumber = genOrderNumber();
+      if (!urls.length) { plan.set(productId, { orderNumber, files: [], urls: [] }); continue; }
+      try {
+        plan.set(productId, { orderNumber, files: await mediaStore.ensureJobImages(orderNumber, urls), urls });
+      } catch (err) {
+        throw new Error(`${p.name || productId}: ${err.message || err}`);
+      }
+    }
+  } catch (err) {
+    // Nothing was queued, so nothing will ever read these — clean up rather than
+    // leave a failed batch's files behind on every retry.
+    for (const { orderNumber } of plan.values()) mediaStore.removeJobImages(orderNumber);
+    throw err;
+  }
 
   const created = [];
   for (const productId of ids) {
@@ -776,19 +869,46 @@ function handleJobSubmit(body) {
     created.push(store.addJob({
       status: JOB.QUEUED,
       productId,
-      orderNumber: genOrderNumber(),
+      orderNumber: plan.get(productId)?.orderNumber || genOrderNumber(),
       title: String(p.name || "").slice(0, 70) || productId,
       thumb: p.images?.[0] || p.image || "",
       presetId: preset.id,
       presetName: preset.name,
+      // "SP" or "TTK". Copied onto the job rather than looked up later: the
+      // product row can be deleted while the job is still queued, and the folder
+      // the job writes into must not change under it when that happens.
+      source: sourceOf(p),
+      // THE PRODUCT LINK, copied for exactly the same reason as `source` above.
+      // It is what goes in the Shopee post, and the connect log is where the
+      // phone-posting side reads it from — but the row it is being read off here
+      // can be gone by the time this job runs. The ordinary way of working is
+      // search, send to the queue, clear the search list, and that last step used
+      // to take the link away from every job still waiting: the log then carried
+      // "" and the post had no link at all. Copy it now, while it exists.
+      productUrl: p.url || "",
+      // The full name too. `title` is sliced to 70 characters for the queue row,
+      // which is a display decision — the connect log needs the real one.
+      productName: String(p.name || ""),
+      // The post caption. Normally filled in later from the Jobs Queue page
+      // (/api/jobs/caption); accepted here so a page that already knows it can
+      // queue and caption in one call rather than two.
+      postCaption: mediaStore.cleanCaption(body.caption),
       videoModel: model.id,
       imageModel: preset.imageModel || DEFAULT_IMAGE_MODEL,
       aspect: preset.aspect || "portrait",
       sceneCount: scenePlan.length,
       scenePlan,
       textMode,
+      // Copied onto the job like textMode: editing the preset while this job
+      // waits in the queue must not change what it is going to generate.
+      characterMode: characterMode(preset.characterMode),
+      // Copied onto the job for the same reason as textMode: editing the preset
+      // while this job waits must not change what it is going to generate.
+      sceneMode: sceneMode(preset.sceneMode),
       direction: preset.direction || {},
-      extraPrompt: String(preset.extraPrompt || "").slice(0, 2000),
+      ...promptSetsFrom(preset),
+      sceneVideoPrompts: (Array.isArray(preset.sceneVideoPrompts) ? preset.sceneVideoPrompts : [])
+        .slice(0, scenePlan.length),
       // How many of the product's photos go to Flow as reference images. Capped
       // at 3 regardless of the setting: each one is a separate upload per job (and
       // per room switch), so the cost of a 4th is real while the gain is not.
@@ -796,7 +916,11 @@ function handleJobSubmit(body) {
       // saved before that field existed — or one that scanned a listing with no
       // gallery — used to take the WHOLE submit down with "cannot read properties
       // of undefined", naming neither the product nor the field.
-      referenceImages: (body.referenceImages || p.images || []).slice(0, Math.max(1, Math.min(3, Number(store.settings().refImages) || 3))),
+      // LOCAL FILE PATHS, not Shopee URLs. The copy is made just above; the
+      // originals ride along in `referenceUrls` only so the runner has something
+      // to fall back on if a file is deleted from disk before the job runs.
+      referenceImages: plan.get(productId)?.files || [],
+      referenceUrls: plan.get(productId)?.urls || [],
       error: "",
     }));
   }
@@ -819,6 +943,7 @@ function livePreset(body = {}) {
   const draft = body.draft && typeof body.draft === "object" ? body.draft : {};
   const merged = { ...(stored || {}), ...draft };
   if (!Array.isArray(merged.scenes) || !merged.scenes.length) merged.scenes = [store.defaultScene(0)];
+  merged.scenes = merged.scenes.map((scene, i) => ({ role: scene?.role || store.defaultScene(i).role }));
   if (!merged.direction || typeof merged.direction !== "object") merged.direction = {};
   return merged;
 }
@@ -834,7 +959,10 @@ function livePreset(body = {}) {
 function handleMergeStart(body = {}) {
   const ids = Array.isArray(body.clipIds) ? body.clipIds : [];
   if (!ids.length) throw new Error("pick at least one clip");
-  return queueMerge(ids);
+  // The caption typed on the Merge Clip page rides along with the batch — it is
+  // written onto the jobs here, at queue time, and reaches the connect log when
+  // the encode finishes (merge-runner.mjs).
+  return queueMerge(ids, { caption: body.caption });
 }
 
 /**
@@ -901,7 +1029,10 @@ function onClipsReady() {
  * so both produce identical work — an auto path that built jobs its own way
  * would drift from the one anybody actually tests.
  */
-function queueMerge(ids) {
+function queueMerge(ids, opts = {}) {
+  // Cut to what Shopee will keep, once, here — so the job, the connect log and
+  // what the operator was shown are all the same string.
+  const caption = mediaStore.cleanCaption(opts.caption);
 
   const byReview = new Map(store.reviewClips().map((c) => [c.id, c]));
 
@@ -919,6 +1050,12 @@ function queueMerge(ids) {
       group: `${review.shopid}_${review.itemid}`,
       seconds: Number(review.seconds) || 8,
       comment: review.comment || "",
+      // Carried per clip so the job below can describe the product it is FOR
+      // without going back to the pool — which "ลบคลิปต้นทางหลัง merge" empties
+      // as soon as the encode is done.
+      shopid: review.shopid || "",
+      itemid: review.itemid || "",
+      productId: review.productId || "",
     });
   }
   if (!clips.length) throw new Error("none of the selected clips resolved to a file");
@@ -939,18 +1076,305 @@ function queueMerge(ids) {
   const created = [];
   for (const group of byProduct.values()) {
     const orderNumber = genOrderNumber();
+    const first = group[0];
+    // The product this video is OF, resolved once and copied onto the job. Same
+    // rule as the generate queue: a link looked up when the encode finishes is a
+    // link that can already be gone, because deleting a product on the ค้นหาสินค้า
+    // page (or clearing the clip pool) does not ask what is queued.
+    const product = first.productId ? store.product(first.productId) : null;
     created.push(store.addMergeJob({
       orderNumber,
-      title: group[0].title,
+      title: first.title,
       clips: group,
       clipCount: group.length,
       meta: `${group.length} คลิป`,
+      // Review clips are pulled from Shopee PDPs, so the fallback link is that
+      // product's own page — built from the ids the clip carries rather than
+      // left empty when the product row is missing. A post with no link is the
+      // one failure the operator cannot fix from the phone.
+      productId: first.productId || `${first.shopid}_${first.itemid}`,
+      productName: product?.name || first.title || "",
+      productUrl: product?.url || shopee.pdpUrl(first.shopid, first.itemid),
+      // Which folder set this order writes into. sourceOf() defaults to SP, which
+      // is right for review clips — they only come from Shopee.
+      source: sourceOf(product),
+      // Named `postCaption`, NOT `caption`: merge-runner.mjs already reads
+      // `job.caption` as the words to burn ON SCREEN (the kinetic/textfade
+      // cards). Reusing that key would silently print the post caption over the
+      // video, which is a different thing said in a different place.
+      postCaption: caption,
     }));
   }
   store.log(`merge: queued ${created.length} job(s) from ${clips.length} clip(s)`, "info", {
     stage: "merge.queued", jobs: created.length, clips: clips.length,
   });
   return { jobs: created };
+}
+
+// ── adb presence cache ──────────────────────────────────────────────────────
+// `snapshot()` is synchronous and runs on every state push; `adb devices` is a
+// subprocess that takes ~100ms. Polling it from the snapshot would put a process
+// spawn behind every queue tick, so the scan runs on its own timer and the
+// snapshot reads the last answer.
+// The port we actually bound. The TikTok web path hands a media URL to a content
+// script running inside tiktok.com, where a bare `/media/...` would resolve
+// against tiktok.com and 404 — so that one destination needs the absolute form.
+let boundPort = 0;
+function boundOrigin() { return boundPort ? `http://${HOST}:${boundPort}` : ""; }
+
+let adbLast = { at: 0, ok: false, error: "ยังไม่ได้สแกน", devices: [] };
+let adbScanning = false;
+
+async function refreshAdb() {
+  if (adbScanning) return adbLast;
+  adbScanning = true;
+  try {
+    const got = await adb.devices();
+    const before = JSON.stringify(adbLast.devices);
+    adbLast = { at: Date.now(), ok: got.ok, error: got.error || "", devices: got.devices };
+    // Only push when something actually changed — this runs every few seconds and
+    // an unconditional push would repaint the whole UI on a timer.
+    if (JSON.stringify(adbLast.devices) !== before) pushState();
+  } finally {
+    adbScanning = false;
+  }
+  return adbLast;
+}
+
+function adbSnapshot() {
+  const live = new Map(adbLast.devices.map((d) => [d.serial, d]));
+  return {
+    ok: adbLast.ok,
+    error: adbLast.error,
+    scannedAt: adbLast.at,
+    // The live tail the Manage Device page shows. Short on purpose: it goes out on
+    // every state push, and the page only ever renders the last screenful.
+    log: store.adbLogTail(60),
+    // One row per REGISTERED device, plus any live device not yet registered —
+    // a phone that is plugged in but unknown is exactly what the scan button is
+    // for, and hiding it until then would make the button look broken.
+    devices: [
+      ...store.devices()
+        .slice()
+        .sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
+        .map((d) => {
+          const now = live.get(d.serial);
+          return {
+            ...d,
+            state: now?.state || "missing",
+            online: Boolean(now?.online),
+            model: now?.model || d.model || "",
+            registered: true,
+          };
+        }),
+      ...adbLast.devices
+        .filter((d) => !store.device(d.serial))
+        .map((d) => ({
+          serial: d.serial, name: d.model || d.serial, model: d.model,
+          state: d.state, online: d.online, registered: false, paused: false,
+        })),
+    ],
+  };
+}
+
+// ── Set VDO Device: spreading finished clips over the phones ────────────────
+// The page sets a rule — "6 per phone, evenly, no repeats" — and this turns it
+// into post jobs, one per clip per phone.
+//
+// It deliberately does NOT push the files here. The clip still travels at post
+// time, inside the job (post-shopee.mjs / post-tiktok-app.mjs both push their own
+// video), because a file pushed hours early is a file the operator has to go and
+// delete off fifty phones by hand the moment they change their mind about the
+// spread. What this writes is the PLAN; the queue carries it out.
+
+/** The two destinations a spread can target. TikTok Web is excluded on purpose:
+ *  it drives one Chrome, so "spread it over the phones" has no meaning there. */
+const SPREAD_DESTS = new Set([store.POST_DEST.SHOPEE, store.POST_DEST.TIKTOK]);
+
+/** Assumed size of one clip when a phone reports free space but the pool is empty
+ *  — only used by the `space` mode's disk cap, and only to keep it from dividing
+ *  by zero. Real pools always supply their own average. */
+const ASSUMED_CLIP_BYTES = 50 * 1024 * 1024;
+
+// `df` over ADB is a round trip per phone, and this page can be looking at fifty
+// of them. Cached briefly so opening the page, switching a dropdown and pressing
+// the button do not each pay for the whole fleet.
+const SPACE_TTL_MS = 60_000;
+const spaceCache = new Map();   // serial -> { at, bytes }
+
+async function freeSpaceFor(serials) {
+  const now = Date.now();
+  const want = serials.filter((x) => (spaceCache.get(x)?.at || 0) < now - SPACE_TTL_MS);
+  // Small batches: adb.freeSpace is a shell round trip, and the whole fleet at
+  // once is the same thing that takes the adb server down under push load.
+  for (let i = 0; i < want.length; i += 6) {
+    const batch = want.slice(i, i + 6);
+    await Promise.all(batch.map(async (serial) => {
+      let bytes = 0;
+      try { bytes = await adb.freeSpace(serial); } catch { bytes = 0; }
+      spaceCache.set(serial, { at: Date.now(), bytes });
+    }));
+  }
+  return new Map(serials.map((x) => [x, spaceCache.get(x)?.bytes || 0]));
+}
+
+/** Is this clip already up on the destination the spread is aiming at?
+ *
+ *  TikTok counts BOTH ways of getting there. The phone app and tiktok.com are
+ *  different machinery to the queue but the same platform to the account, and
+ *  answering "not posted" for a clip already live is how it goes up twice. Same
+ *  rule the Manage Video page uses. */
+function alreadyPosted(video, dest) {
+  const p = video.posted || {};
+  return dest === store.POST_DEST.TIKTOK ? Boolean(p.tiktok || p.tiktokWeb) : Boolean(p[dest]);
+}
+
+/** The settings a spread runs under: what is stored, overridden by whatever the
+ *  page just sent. Read through one function so the plan preview and the apply
+ *  can never disagree about what they were asked to do. */
+function spreadConfig(body = {}) {
+  const saved = store.settings().spread || {};
+  const dest = SPREAD_DESTS.has(body.dest) ? body.dest
+    : SPREAD_DESTS.has(saved.dest) ? saved.dest
+    : store.POST_DEST.TIKTOK;
+  const perRaw = body.perDevice ?? saved.perDevice ?? 6;
+  const perDevice = Math.min(100, Math.max(0, Math.round(Number(perRaw) || 0)));
+  const mode = ["even", "rank", "space"].includes(body.mode) ? body.mode
+    : ["even", "rank", "space"].includes(saved.mode) ? saved.mode
+    : "even";
+  const unique = body.unique === undefined ? saved.unique !== false : Boolean(body.unique);
+  return { dest, perDevice, mode, unique };
+}
+
+/**
+ * Hand `pool` out to `usable`, honouring each phone's `room`.
+ *
+ * Pure on purpose: everything that had to ask adb, the store or the disk is done
+ * by the time this runs, so the one thing worth being sure about — who ends up
+ * with what — can be checked on a fleet of fifty without owning fifty phones.
+ */
+export function spreadAssign(usable, pool, cfg) {
+  // One entry per clip-sized hole, in the order the holes should be filled.
+  const slots = [];
+  if (cfg.mode === "rank") {
+    // ตามอันดับเครื่อง: fill #01 to its limit, then #02. The top-ranked phones are
+    // the ones the operator trusts, and this hands them the whole day's work
+    // before the spares see any.
+    for (const d of usable) for (let k = 0; k < d.room; k += 1) slots.push(d.serial);
+  } else {
+    // เท่ากันทุกเครื่อง (and ตามพื้นที่ว่าง, whose weighting is already in `room`):
+    // one clip each, round and round, so a short pool spreads instead of piling
+    // onto the first phone.
+    const deepest = Math.max(0, ...usable.map((d) => d.room));
+    for (let round = 0; round < deepest; round += 1) {
+      for (const d of usable) if (d.room > round) slots.push(d.serial);
+    }
+  }
+
+  const assign = [];
+  for (let i = 0; i < slots.length; i += 1) {
+    const clip = cfg.unique ? pool[i] : pool[i % (pool.length || 1)];
+    if (!clip) break;               // pool ran out — the rest of the holes stay empty
+    assign.push({ serial: slots[i], clip });
+  }
+  return assign;
+}
+
+/**
+ * Work out who gets what, without writing anything.
+ *
+ * Returns the same shape the page draws, so "คำนวณ" and "กระจายงานทั้งหมด" are the
+ * same computation run twice rather than two functions that drift apart.
+ */
+async function spreadPlan(body = {}) {
+  const cfg = spreadConfig(body);
+  const online = new Set(adbLast.devices.filter((d) => d.online).map((d) => d.serial));
+
+  // What each phone is already holding, and which clips are already spoken for.
+  // A job still queued counts as spoken for: it has not gone out yet, but handing
+  // the same clip to a second phone because of that is a double post waiting to
+  // happen.
+  const have = new Map();
+  const pending = new Set();
+  for (const j of store.postJobs()) {
+    if (j.dest !== cfg.dest) continue;
+    if (![store.POST_STATUS.QUEUED, store.POST_STATUS.RUNNING].includes(j.status)) continue;
+    have.set(j.serial, (have.get(j.serial) || 0) + 1);
+    pending.add(j.videoId);
+  }
+
+  // An explicit list wins; with none, every phone that has not been switched off
+  // on the page takes part.
+  const picked = Array.isArray(body.serials) && body.serials.length
+    ? new Set(body.serials.map(String))
+    : null;
+
+  const rows = store.devices().slice().sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
+    .map((d, i) => {
+      const chosen = picked ? picked.has(d.serial) : !d.spreadOff;
+      // Every reason a phone sits this one out, in the order that matters to the
+      // operator: unplugged first, because that is the one they can fix.
+      const skip = !online.has(d.serial) ? "offline"
+        : d.paused ? "paused"
+        : !chosen ? "off"
+        : "";
+      const limit = Number(d.limit) > 0 ? Math.round(Number(d.limit)) : cfg.perDevice;
+      const held = have.get(d.serial) || 0;
+      return {
+        serial: d.serial, name: d.name || d.serial, rank: i + 1,
+        online: online.has(d.serial), paused: Boolean(d.paused), off: !chosen,
+        // `limit` is what this phone actually runs on; `own` is the override that
+        // produced it, 0 when the phone is simply following the page's number. The
+        // box on the page needs both or it cannot tell them apart.
+        skip, limit, own: Number(d.limit) > 0 ? Math.round(Number(d.limit)) : 0, have: held,
+        room: skip ? 0 : Math.max(0, limit - held),
+        free: 0, add: 0,
+      };
+    });
+
+  // Clips that could go out: on disk, not up on this platform, not already queued
+  // for it. Oldest first — the post queue drains in the order jobs were made, and
+  // spreading the newest clips first would leave the oldest permanently last.
+  const pool = library.list()
+    .filter((v) => !alreadyPosted(v, cfg.dest) && !pending.has(v.id))
+    .sort((a, b) => a.madeAt - b.madeAt);
+
+  const usable = rows.filter((d) => !d.skip);
+
+  if (cfg.mode === "space" || body.space) {
+    const space = await freeSpaceFor(usable.map((d) => d.serial));
+    for (const d of rows) d.free = space.get(d.serial) || 0;
+  }
+  if (cfg.mode === "space") {
+    // "ตามพื้นที่ว่าง" means the disk gets a vote, not just the limit: a phone with
+    // room for two more clips is given two, whatever its quota says. A phone that
+    // did not answer `df` reports 0 and is left on its quota rather than cut to
+    // nothing — refusing to use a working phone because one shell command timed
+    // out is the worse failure.
+    const avg = pool.length
+      ? Math.max(1, Math.round(pool.reduce((n, v) => n + v.bytes, 0) / pool.length))
+      : ASSUMED_CLIP_BYTES;
+    for (const d of usable) {
+      if (!d.free) continue;
+      d.room = Math.min(d.room, Math.floor(d.free / avg));
+    }
+  }
+
+  const assign = spreadAssign(usable, pool, cfg);
+
+  const byDevice = new Map();
+  for (const a of assign) byDevice.set(a.serial, (byDevice.get(a.serial) || 0) + 1);
+  for (const d of rows) d.add = byDevice.get(d.serial) || 0;
+
+  return {
+    ...cfg,
+    devices: rows,
+    usable: usable.length,
+    poolTotal: pool.length,
+    total: assign.length,
+    poolLeft: cfg.unique ? Math.max(0, pool.length - assign.length) : pool.length,
+    assign,
+  };
 }
 
 async function route(req, res, url) {
@@ -965,7 +1389,12 @@ async function route(req, res, url) {
     return json(res, 200, { ok: true, status, service: SERVICE });
   }
   if (p === "/ext/poll" && req.method === "GET") {
-    const cmd = await ext.poll();
+    // An extension that sends no channel is an older build of the main one — the
+    // TikTok extension has never existed without sending it.
+    const cmd = await ext.poll(
+      url.searchParams.get("channel") || CHANNEL.MAIN,
+      url.searchParams.get("install") || "",
+    );
     pushState();
     if (!cmd) return json(res, 200, { command: null });
     return json(res, 200, { command: cmd });
@@ -978,16 +1407,443 @@ async function route(req, res, url) {
   }
   if (p === "/ext/status" && req.method === "POST") {
     const body = await readJsonBody(req);
-    ext.noteSites(body.sites || {});
+    ext.noteSites(body.sites || {}, body.channel || CHANNEL.MAIN, body.installId || "");
     if (body.flowTier) store.updateSettings({ flowTier: body.flowTier });
     pushState();
     return json(res, 200, { ok: true });
   }
   if (p === "/ext/log" && req.method === "POST") {
     const body = await readJsonBody(req);
-    store.log(`[ext] ${body.msg}`, body.level || "info");
+    const tag = body.channel === CHANNEL.TIKTOK ? "ext:tiktok" : "ext";
+    store.log(`[${tag}] ${body.msg}`, body.level || "info");
     pushState();
     return json(res, 200, { ok: true });
+  }
+
+  // ---------------- TikTok ----------------
+  // Thin pass-throughs: every one of these is one command to the TikTok extension.
+  // They live behind POST even when they only read, because they all cost a real
+  // round trip through the browser and none should be retried by a link prefetch.
+  if (p === "/api/tiktok/status" && req.method === "POST") {
+    try {
+      return json(res, 200, { ok: true, online: tiktok.online(), ...(await tiktok.tabs()) });
+    } catch (err) {
+      return json(res, 200, { ok: false, online: tiktok.online(), error: String(err.message || err) });
+    }
+  }
+  // Which account this Chrome is signed into right now — what "เพิ่มช่อง" is
+  // about to bind. Not the same thing as the bound channel list below.
+  if (p === "/api/tiktok/account" && req.method === "POST") {
+    try {
+      return json(res, 200, { ok: true, ...(await tiktok.currentAccount()) });
+    } catch (err) {
+      return json(res, 200, { ok: false, error: String(err.message || err) });
+    }
+  }
+  // ---- channels ----
+  if (p === "/api/tiktok/channels" && req.method === "POST") {
+    const body = await readJsonBody(req);
+    try {
+      if (body.act === "scan") {
+        // Each phase is written to the store and pushed immediately. Without this
+        // the page sits on "สแกน…" for a minute with nothing to show, which reads
+        // as a hang rather than as work.
+        store.setTiktokScan({ running: true, phase: "start", detail: "", done: 0, total: 0, found: 0, error: "" });
+        pushState();
+        try {
+          const out = await tiktok.scanProfiles({
+            installId: body.installId,
+            onProgress: (p) => { store.setTiktokScan(p); pushState(); },
+          });
+          store.setTiktokScan({ running: false, phase: "done", found: out.found || 0 });
+          pushState();
+          return json(res, 200, { ok: true, ...out });
+        } catch (err) {
+          store.setTiktokScan({ running: false, phase: "error", error: String(err.message || err) });
+          pushState();
+          throw err;
+        }
+      }
+      if (body.act === "verify") {
+        const out = body.id ? await tiktok.verifyAccount(body.id) : await tiktok.verifyAll();
+        pushState();
+        return json(res, 200, { ok: true, ...out });
+      }
+      if (body.act === "rename") {
+        pushState();
+        return json(res, 200, { ok: true, ...tiktok.renameAccount(body.id, body.name) });
+      }
+      if (body.act === "renameProfile") {
+        const out = await tiktok.renameProfile(body.installId, body.label);
+        pushState();
+        return json(res, 200, { ok: true, ...out });
+      }
+      if (body.act === "delete") {
+        tiktok.deleteAccount(body.id);
+        pushState();
+        return json(res, 200, { ok: true });
+      }
+      if (body.act === "select") {
+        const id = tiktok.setActiveAccount(body.id);
+        pushState();
+        return json(res, 200, { ok: true, activeAccountId: id });
+      }
+      return json(res, 400, { ok: false, error: `act ไม่ถูกต้อง: ${body.act}` });
+    } catch (err) {
+      return json(res, 200, { ok: false, error: String(err.message || err) });
+    }
+  }
+  if (p === "/api/tiktok/showcase" && req.method === "POST") {
+    const body = await readJsonBody(req);
+    try {
+      const out = await tiktok.showcase({
+        accountId: body.accountId,
+        onProgress: (msg) => store.log(msg),
+      });
+      if (out.partial) {
+        store.log(`ดึง showcase ได้ไม่ครบ — ได้ ${out.total} สินค้า (${out.pages} หน้า)`, "warn");
+      } else {
+        store.log(`ดึง showcase ครบ ${out.total} สินค้า (พร้อมขาย ${out.available})`);
+      }
+      pushState();
+      return json(res, 200, { ok: true, ...out });
+    } catch (err) {
+      pushState();     // a dead session is marked on the row; the UI needs to see it
+      return json(res, 200, { ok: false, error: String(err.message || err) });
+    }
+  }
+  // The product array, on demand. Deliberately NOT in the snapshot: a showcase can
+  // be thousands of rows and the snapshot goes out over SSE on every state change,
+  // so shipping it there would push megabytes per queue tick.
+  if (p === "/api/tiktok/showcase/items" && req.method === "POST") {
+    const body = await readJsonBody(req);
+    const pull = tiktok.lastShowcase(body.accountId);
+    if (!pull) return json(res, 200, { ok: true, products: [], never: true });
+    return json(res, 200, { ok: true, ...pull });
+  }
+  // Showcase products are TikTok product ids, not Shopee shopid/itemid pairs, so
+  // they enter the generate queue through their own upsert rather than the scan
+  // path — see the comment on store.tiktokShowcase.
+  if (p === "/api/tiktok/showcase/send" && req.method === "POST") {
+    const body = await readJsonBody(req);
+    try {
+      const pull = tiktok.lastShowcase(body.accountId);
+      if (!pull) throw new Error("ยังไม่ได้ดึง showcase");
+      const wanted = new Set((body.ids || []).map(String));
+      const matched = pull.products.filter((x) => wanted.has(x.id));
+      // The UI locks the tickbox on these, but the UI is not the guard: a stale
+      // page or a direct call would otherwise queue a video for a product that
+      // cannot be pinned to the post it is being made for.
+      const picked = matched.filter((x) => x.available !== false);
+      const skipped = matched.length - picked.length;
+      if (!picked.length) {
+        throw new Error(skipped ? "สินค้าที่เลือกหมดสต๊อกทั้งหมด — ปักตะกร้าไม่ได้" : "ยังไม่ได้เลือกสินค้า");
+      }
+      const acct = store.tiktokAccount(pull.accountId);
+      const ids = [];
+      for (const item of picked) {
+        const row = store.upsertProduct({
+          id: `tiktok_${item.id}`,
+          source: "tiktok-showcase",
+          tiktokProductId: item.id,
+          tiktokAccountId: pull.accountId,
+          shopid: "", itemid: "",
+          name: item.title,
+          price: item.price,
+          images: item.image ? [item.image] : [],
+          shopName: item.shop || acct?.name || "",
+        });
+        ids.push(row.id);
+      }
+
+      // AND ACTUALLY QUEUE THEM. This used to stop at upsertProduct — the button
+      // says "ส่งเข้าคิวเจน", the log said "เข้าคิว", and the Jobs Queue stayed
+      // empty because nothing ever created a job. The ค้นหาสินค้า page's button
+      // has always gone through handleJobSubmit; this one only looked like it did.
+      const submitted = await handleJobSubmit({ productIds: ids });
+      const added = submitted.jobs?.length || 0;
+      store.log(`ส่งสินค้าจาก showcase เข้าคิวเจน ${added} งาน`
+        + (skipped ? ` (ข้ามที่หมดสต๊อก ${skipped})` : ""));
+      if (store.settings().autoRun) startQueue(pushState);
+      pushState();
+      return json(res, 200, { ok: true, added, skipped, jobs: submitted.jobs });
+    } catch (err) {
+      return json(res, 200, { ok: false, error: String(err.message || err) });
+    }
+  }
+  if ((p === "/api/tiktok/stage" || p === "/api/tiktok/publish") && req.method === "POST") {
+    const body = await readJsonBody(req);
+    try {
+      const out = p.endsWith("/stage") ? await tiktok.stage(body) : await tiktok.publish(body);
+      for (const w of out.warnings || []) store.log(`[tiktok] ${w}`, "warn");
+      return json(res, 200, { ok: true, ...out });
+    } catch (err) {
+      return json(res, 200, { ok: false, error: String(err.message || err) });
+    }
+  }
+
+  // ---------------- post queue ----------------
+  if (p === "/api/post" && req.method === "POST") {
+    const body = await readJsonBody(req);
+    try {
+      if (body.act === "queue") {
+        // Rows are built HERE, not in the browser: the absolute path and the
+        // media URL come off the library, and a page that supplied its own could
+        // queue a job pointing at a file that is not there any more.
+        const jobs = [];
+        for (const id of body.ids || []) {
+          const video = library.find(id);
+          if (!video) continue;
+          jobs.push({
+            dest: body.dest,
+            videoId: video.id,
+            videoPath: video.path,
+            videoUrl: video.url,
+            mediaUrl: `${boundOrigin()}${video.url}`,
+            title: video.title || video.name,
+            caption: body.caption || "",
+            hashtags: body.hashtags || [],
+            productId: body.productId || "",
+            productCta: body.productCta || "",
+            serial: body.serial || "",
+            finalize: body.finalize || "",
+          });
+        }
+        if (!jobs.length) throw new Error("ไม่พบวิดีโอที่เลือก");
+        if (body.dest !== store.POST_DEST.TIKTOK_WEB && !body.serial) {
+          throw new Error("ปลายทางนี้ต้องเลือกเครื่องก่อน");
+        }
+        const added = store.addPostJobs(jobs);
+        store.log(`เพิ่มงานโพสต์ ${added.length} งาน → ${body.dest}${body.serial ? ` (${body.serial})` : ""}`);
+        pushState();
+        return json(res, 200, { ok: true, added: added.length });
+      }
+      if (body.act === "spreadPlan") {
+        const { assign, ...plan } = await spreadPlan(body);
+        return json(res, 200, { ok: true, ...plan });
+      }
+      if (body.act === "spread") {
+        const plan = await spreadPlan(body);
+        // Saved on APPLY, not on every keystroke: the numbers the operator was
+        // trying out in the boxes are not a decision until they press the button.
+        store.updateSettings({ spread: { dest: plan.dest, perDevice: plan.perDevice, mode: plan.mode, unique: plan.unique } });
+        if (!plan.assign.length) {
+          const why = !plan.usable ? "ไม่มีเครื่องที่รับงานได้"
+            : !plan.poolTotal ? "ไม่มีคลิปที่ยังไม่ได้โพสต์"
+            : "ทุกเครื่องเต็มโควตาแล้ว";
+          return json(res, 200, { ok: false, error: why });
+        }
+        const caption = store.settings().post?.caption || "";
+        const added = store.addPostJobs(plan.assign.map(({ serial, clip }) => ({
+          dest: plan.dest,
+          videoId: clip.id,
+          videoPath: clip.path,
+          videoUrl: clip.url,
+          mediaUrl: `${boundOrigin()}${clip.url}`,
+          title: clip.title || clip.name,
+          caption,
+          serial,
+        })));
+        store.log(`กระจายงาน ${added.length} คลิป → ${plan.dest} · ${plan.devices.filter((d) => d.add).length} เครื่อง (${plan.mode})`);
+        pushState();
+        return json(res, 200, { ok: true, added: added.length, devices: plan.devices.filter((d) => d.add).length });
+      }
+      if (body.act === "run") { postRunner.drain(); return json(res, 200, { ok: true }); }
+      if (body.act === "stop") { postRunner.stop(); return json(res, 200, { ok: true }); }
+      if (body.act === "cancel") return json(res, 200, { ok: postRunner.cancelJob(body.id) });
+      if (body.act === "retry") return json(res, 200, { ok: postRunner.retryJob(body.id) });
+      if (body.act === "remove") {
+        const n = store.removePostJobs(body.ids || []);
+        pushState();
+        return json(res, 200, { ok: true, removed: n });
+      }
+      if (body.act === "clear") {
+        const n = store.clearPostJobs(body.statuses || []);
+        pushState();
+        return json(res, 200, { ok: true, removed: n });
+      }
+      if (body.act === "capacity") return json(res, 200, { ok: true, ...(await postRunner.capacity()) });
+      return json(res, 400, { ok: false, error: `act ไม่ถูกต้อง: ${body.act}` });
+    } catch (err) {
+      return json(res, 200, { ok: false, error: String(err.message || err) });
+    }
+  }
+
+  // ---------------- video library ----------------
+  if (p === "/api/library" && req.method === "POST") {
+    const body = await readJsonBody(req);
+    try {
+      if (body.act === "list") return json(res, 200, { ok: true, videos: library.list(), ...library.summary() });
+      if (body.act === "delete") {
+        const gone = library.remove(body.id);
+        pushState();
+        return json(res, 200, { ok: true, deleted: gone });
+      }
+      if (body.act === "deleteMany") {
+        let n = 0;
+        for (const id of body.ids || []) { if (library.remove(id)) n += 1; }
+        pushState();
+        return json(res, 200, { ok: true, deleted: n });
+      }
+      if (body.act === "reveal") {
+        const row = library.find(body.id);
+        if (!row) throw new Error("ไม่พบวิดีโอนี้");
+        if (!canOpenFolder()) throw new Error(NO_PICKER_REASON);
+        await openFolder(row.path);
+        return json(res, 200, { ok: true });
+      }
+      return json(res, 400, { ok: false, error: `act ไม่ถูกต้อง: ${body.act}` });
+    } catch (err) {
+      return json(res, 200, { ok: false, error: String(err.message || err) });
+    }
+  }
+
+  // ---------------- devices (ADB) ----------------
+  if (p === "/api/devices" && req.method === "POST") {
+    const body = await readJsonBody(req);
+    try {
+      if (body.act === "scan") {
+        const got = await adb.devices();
+        if (!got.ok) return json(res, 200, { ok: false, error: got.error });
+        // Merge the live scan into the registry: a phone the operator has never
+        // seen becomes a row (named from its model, because a bare serial tells
+        // them nothing), and one they know keeps the name they gave it.
+        let added = 0;
+        for (const d of got.devices) {
+          const known = store.device(d.serial);
+          if (!known) added += 1;
+          store.upsertDevice({
+            serial: d.serial,
+            name: known?.name || d.model || d.serial,
+            model: d.model,
+          });
+        }
+        store.log(`สแกน ADB เจอ ${got.devices.length} เครื่อง (ใหม่ ${added})`);
+        pushState();
+        return json(res, 200, { ok: true, found: got.devices.length, added });
+      }
+      if (body.act === "reconnect") {
+        const tried = await adb.reconnect(store.devices().map((d) => d.serial));
+        store.log(`ลองต่อเครื่องที่หลุดใหม่: ${tried.join(", ")}`);
+        pushState();
+        return json(res, 200, { ok: true, tried });
+      }
+      if (body.act === "rename") {
+        const row = store.device(body.serial);
+        if (!row) throw new Error("ไม่พบเครื่องนี้");
+        const name = String(body.name || "").trim().slice(0, 60);
+        if (!name) throw new Error("ชื่อว่างไม่ได้");
+        store.upsertDevice({ ...row, name });
+        pushState();
+        return json(res, 200, { ok: true, name });
+      }
+      if (body.act === "account") {
+        const row = store.device(body.serial);
+        if (!row) throw new Error("ไม่พบเครื่องนี้");
+        store.upsertDevice({ ...row, account: String(body.account || "").trim().slice(0, 60) });
+        pushState();
+        return json(res, 200, { ok: true });
+      }
+      if (body.act === "bulk") {
+        // Every one of these runs against EVERY registered device, so one phone
+        // being unplugged must not sink the batch — each is reported on its own.
+        const rows = store.devices();
+        const targets = rows.filter((d) => !body.serials?.length || body.serials.includes(d.serial));
+
+        if (body.cmd === "restartAdb") {
+          const out = await adb.restartServer();
+          store.log(out.ok ? "รีสตาร์ท adb server แล้ว" : `รีสตาร์ท adb ไม่สำเร็จ: ${out.error}`, out.ok ? "info" : "error");
+          pushState();
+          return json(res, 200, { ok: out.ok, error: out.error, done: 0, failed: 0 });
+        }
+        if (body.cmd === "disconnect") {
+          const out = await adb.disconnect();
+          store.log(`ถอนการเชื่อมต่อ: ${out.message || "ไม่มีเครื่องที่ต่อผ่านเครือข่าย"}`);
+          pushState();
+          return json(res, 200, { ok: true, message: out.message });
+        }
+
+        const failed = [];
+        let done = 0;
+        for (const d of targets) {
+          try {
+            if (body.cmd === "wake") await adb.wake(d.serial);
+            else if (body.cmd === "openTiktok") await adb.launch(d.serial, "com.ss.android.ugc.trill");
+            else if (body.cmd === "openShopee") await adb.launch(d.serial, "com.shopee.th");
+            else if (body.cmd === "clearUploads") await adb.clearUploads(d.serial);
+            else if (body.cmd === "checkState") {
+              // Not "check the account" — nothing in adb can read which user is
+              // signed into the Shopee or TikTok app. What CAN be proved is that
+              // the phone answers, has a network, and says what is on screen, and
+              // that is what this reports rather than a number it cannot know.
+              const size = await adb.screenSize(d.serial);
+              if (!size) throw new Error("ไม่ตอบ");
+              const net = await adb.hasInternet(d.serial);
+              if (!net) throw new Error("ไม่ได้ต่อเน็ต");
+            } else throw new Error(`คำสั่งไม่รู้จัก: ${body.cmd}`);
+            done += 1;
+          } catch (err) {
+            failed.push({ serial: d.serial, name: d.name, error: String(err.message || err) });
+          }
+        }
+        store.log(`คำสั่งหลายเครื่อง "${body.cmd}": สำเร็จ ${done}` + (failed.length ? ` · ไม่สำเร็จ ${failed.length}` : ""),
+          failed.length ? "warn" : "info");
+        pushState();
+        return json(res, 200, { ok: true, done, failed });
+      }
+      if (body.act === "spread") {
+        const serials = Array.isArray(body.serials) && body.serials.length
+          ? body.serials.map(String)
+          : [String(body.serial || "")];
+        let touched = 0;
+        for (const serial of serials) {
+          const row = store.device(serial);
+          if (!row) continue;
+          const patch = { ...row };
+          // Each field is applied only when the page actually sent it: the two
+          // controls are separate (a checkbox and a number box) and either one
+          // arriving alone must not reset the other.
+          if (body.off !== undefined) patch.spreadOff = Boolean(body.off);
+          if (body.limit !== undefined) {
+            patch.limit = Math.min(100, Math.max(0, Math.round(Number(body.limit) || 0)));
+          }
+          store.upsertDevice(patch);
+          touched += 1;
+        }
+        if (!touched) throw new Error("ไม่พบเครื่องนี้");
+        pushState();
+        return json(res, 200, { ok: true, touched });
+      }
+      if (body.act === "pause") {
+        const row = store.device(body.serial);
+        if (!row) throw new Error("ไม่พบเครื่องนี้");
+        store.upsertDevice({ ...row, paused: Boolean(body.paused) });
+        pushState();
+        return json(res, 200, { ok: true, paused: Boolean(body.paused) });
+      }
+      if (body.act === "delete") {
+        if (!store.deleteDevice(body.serial)) throw new Error("ไม่พบเครื่องนี้");
+        store.log(`ลบเครื่อง ${body.serial} ออกจากทะเบียน`);
+        pushState();
+        return json(res, 200, { ok: true });
+      }
+      if (body.act === "reorder") {
+        store.reorderDevices(body.serials || []);
+        pushState();
+        return json(res, 200, { ok: true });
+      }
+      if (body.act === "test") {
+        // Prove the phone answers, rather than trusting `adb devices`. A device
+        // can be listed and still refuse every shell command.
+        const size = await adb.screenSize(body.serial);
+        const net = await adb.hasInternet(body.serial);
+        const fg = await adb.foregroundPackage(body.serial);
+        return json(res, 200, { ok: Boolean(size), size, internet: net, foreground: fg });
+      }
+      return json(res, 400, { ok: false, error: `act ไม่ถูกต้อง: ${body.act}` });
+    } catch (err) {
+      return json(res, 200, { ok: false, error: String(err.message || err) });
+    }
   }
 
   // ---------------- web UI channel ----------------
@@ -1007,7 +1863,14 @@ async function route(req, res, url) {
   }
 
   if (p === "/api/search" && req.method === "POST") {
-    const out = await handleSearch(await readJsonBody(req));
+    if (isHalted()) throw new Error("Shopee ขอให้ยืนยันตัวตน — ยืนยันในแท็บ Shopee ก่อนค้นหาต่อ");
+    let out;
+    try {
+      out = await handleSearch(await readJsonBody(req));
+    } catch (err) {
+      if (isVerify(err.message)) raiseHalt(err.message, "หาสินค้า");
+      throw err;
+    }
     pushState();
     return json(res, 200, out);
   }
@@ -1025,24 +1888,38 @@ async function route(req, res, url) {
     // Live prompt preview for the Setting Prompt page — the SAME builder the
     // runner uses, so what the operator reads is what gets submitted.
     const body = await readJsonBody(req);
-    const product = store.product(body.productId) || store.products()[0];
-    if (!product) throw new Error("no products yet - scan a product before previewing the prompt");
+    const product = store.product(body.productId) || store.products()[0]
+      || { id: "prompt-preview", name: "-", brand: "-", category: "-", price: "-", sellingPoints: ["-"], images: [] };
     const preset = livePreset(body);
-    const sceneIndex = Math.max(0, Math.min(Number(body.sceneIndex) || 0, (preset.scenes?.length || 1) - 1));
-    const scene = (preset.scenes || [])[sceneIndex] || { role: "", text: "" };
-    const own = String(scene.text || "").trim();
-    const extraPrompt = [String(preset.extraPrompt || "").trim(), own && (scene.role ? `ฉากนี้ (${scene.role}): ${own}` : own)]
-      .filter(Boolean).join(" · ");   // matches runner.mjs's sceneExtraPrompt exactly
+    const sceneCount = preset.scenes.length;
+    const sceneIndex = Math.max(0, Math.min(Number(body.sceneIndex) || 0, sceneCount - 1));
+    const textMode = preset.textMode === "noText" ? "noText" : DEFAULT_TEXT_MODE;
+    const continuous = sceneMode(preset.sceneMode) === "extended";
+    const baseIndex = continuous ? 0 : sceneIndex;
+    const input = {
+      product, direction: preset.direction || {},
+      videoModel: preset.videoModel || DEFAULT_VIDEO_MODEL,
+      textMode, sceneIndex: baseIndex,
+      ...promptSetsFrom(preset),
+    };
+    const built = buildPrompt(input);
+    const videoPrompt = resolveSceneVideoPrompt({
+      basePrompt: built.videoPrompt,
+      baseInstruction: built.videoScenePrompt,
+      sceneIndex, sceneCount,
+      sceneMode: continuous ? "continuous" : "independent",
+      videoModel: input.videoModel, product,
+      sceneInstruction: preset.sceneVideoPrompts?.[sceneIndex] || "",
+    });
+    const prompts = {
+      imagePrompt: continuous && sceneIndex > 0 ? null : built.imagePrompt,
+      videoPrompt, seconds: built.seconds, silent: built.silent, textMode: built.textMode,
+    };
+    const characterPrompt = characterMode(preset.characterMode) === "same"
+      ? buildCharacterPrompt(input) : null;
     return json(res, 200, {
       product: { id: product.id, name: product.name, price: product.price, image: product.images?.[0] || "" },
-      sceneIndex,
-      ...buildPrompt({
-        product,
-        direction: preset.direction || {},
-        videoModel: preset.videoModel || DEFAULT_VIDEO_MODEL,
-        extraPrompt,
-        textMode: preset.textMode === "noText" ? "noText" : DEFAULT_TEXT_MODE,
-      }),
+      sceneIndex, ...prompts, characterPrompt,
     });
   }
   // ---------------- ดึงคลิปรีวิว ----------------
@@ -1505,16 +2382,23 @@ async function route(req, res, url) {
     const product = store.product(body.productId) || store.products()[0];
     if (!product) throw new Error("no products yet");
     const preset = livePreset(body);
+    const sceneIndex = Math.max(0, Math.min(Number(body.sceneIndex) || 0, preset.scenes.length - 1));
     const out = await testGenerateImage({
       product, direction: preset.direction || {},
       imageModel: preset.imageModel, aspect: preset.aspect || "portrait",
-      extraPrompt: preset.extraPrompt || "",
+      videoModel: preset.videoModel || DEFAULT_VIDEO_MODEL,
+      sceneIndex, sceneCount: preset.scenes.length,
+      sceneIndex, textMode: preset.textMode,
+      ...promptSetsFrom(preset),
     });
     pushState();
     return json(res, 200, out);
   }
   if (p === "/api/products" && req.method === "DELETE") {
     const body = await readJsonBody(req);
+    // Deliberately does NOT touch reference photos: those belong to the JOBS that
+    // were queued from this product, and clearing the search list after queueing a
+    // batch is the ordinary way of working.
     if (body.all) store.clearProducts();
     else store.deleteProduct(body.id);
     pushState();
@@ -1566,14 +2450,19 @@ async function route(req, res, url) {
 
   // ---------------- queue ----------------
   if (p === "/api/jobs" && req.method === "POST") {
-    const out = handleJobSubmit(await readJsonBody(req));
+    const out = await handleJobSubmit(await readJsonBody(req));
     if (store.settings().autoRun) startQueue(pushState);
     pushState();
     return json(res, 200, out);
   }
   if (p === "/api/jobs" && req.method === "DELETE") {
     const body = await readJsonBody(req);
+    // The copies exist for these jobs and nothing else reads them, so they go
+    // when the jobs do. Collected BEFORE the delete — afterwards there is no job
+    // left to ask for its order number.
+    const going = store.jobs().filter((j) => j.status !== "running" && (!body.ids || body.ids.includes(j.id)));
     store.clearJobs(body.ids || null);
+    for (const j of going) mediaStore.removeJobImages(j.orderNumber);
     pushState();
     return json(res, 200, { ok: true });
   }
@@ -1586,6 +2475,43 @@ async function route(req, res, url) {
     const removed = store.clearHistoryByStatus(status);
     pushState();
     return json(res, 200, { ok: true, removed });
+  }
+  if (p === "/api/jobs/caption" && req.method === "POST") {
+    // The caption typed on the Jobs Queue page, written onto the jobs it names.
+    //
+    // Two timings, both real, and both have to end up in the connect log:
+    //   - before the job runs — the runner writes the caption out with the rest
+    //     of the log when it finishes;
+    //   - after it has already finished — the log file exists, so it is PATCHED
+    //     here. Updating only the db would leave the file the phone reads still
+    //     carrying the old caption, and the two disagreeing is worse than either.
+    const body = await readJsonBody(req);
+    const caption = mediaStore.cleanCaption(body.caption);
+    const ids = (Array.isArray(body.ids) ? body.ids : [body.id]).filter(Boolean).map(String);
+    if (!ids.length) throw new Error("ยังไม่ได้เลือกงานที่จะใส่แคปชั่น");
+
+    let updated = 0;
+    let patched = 0;
+    for (const id of ids) {
+      // Either queue. A merged video is posted through the same form and carries
+      // the same caption, and its order is just as re-captionable as a generated
+      // one — the two lists are separate only because their lifecycles are.
+      const gen = store.job(id);
+      const j = gen || store.mergeJobs().find((m) => m.id === id);
+      if (!j) continue;
+      if (gen) store.updateJob(j.id, { postCaption: caption });
+      else store.updateMergeJob(j.id, { postCaption: caption });
+      updated += 1;
+      if (j.orderNumber && mediaStore.patchConnectLog(j.orderNumber, { caption }, j.source)) patched += 1;
+    }
+    if (!updated) throw new Error("ไม่พบงานที่จะใส่แคปชั่น");
+    // Counted by code point, the same way cleanCaption() cuts it — `.length`
+    // would report 2 for one emoji and disagree with the box the operator typed in.
+    store.log(`ใส่แคปชั่นให้ ${updated} งาน (${Array.from(caption).length}/${mediaStore.CAPTION_MAX} ตัวอักษร)`
+      + (patched ? ` · แก้ connect log ที่เขียนไปแล้ว ${patched} ไฟล์` : ""), "info",
+    { stage: "queue.caption", jobs: updated, patched });
+    pushState();
+    return json(res, 200, { ok: true, updated, patched, caption });
   }
   if (p === "/api/jobs/cancel" && req.method === "POST") {
     const body = await readJsonBody(req);
@@ -1693,6 +2619,15 @@ function unpublishPort() {
 }
 
 export function start({ port = Number(process.env.PORT || DEFAULT_PORT), attempts = PORT_SCAN_SPAN } = {}) {
+  // Everything generated before the folders were split by source was Shopee, so
+  // it moves into the SP set once, here. A second boot finds nothing to do.
+  try {
+    const { moved, failed } = migrateLegacyMediaFolders();
+    if (moved.length) store.log(`ย้ายไฟล์เดิม ${moved.length} ไฟล์เข้าโฟลเดอร์ -SP`);
+    for (const f of failed) store.log(`ย้ายไฟล์เดิมไม่สำเร็จ: ${f}`, "warn");
+  } catch (err) {
+    store.log(`ย้ายไฟล์เดิมเข้าโฟลเดอร์ -SP ไม่สำเร็จ: ${err.message || err}`, "warn");
+  }
   // Any job still "running" on disk belongs to a bridge process that no longer
   // exists — nothing can ever answer หยุด/ยกเลิก for it, so it's cleared to
   // "failed" before the queue runner or the UI can ever see it as live.
@@ -1703,8 +2638,18 @@ export function start({ port = Number(process.env.PORT || DEFAULT_PORT), attempt
   // Clip jobs go back to QUEUED rather than failed: a half-finished pull lost
   // nothing, and the whole point of a persisted queue is that closing the app
   // mid-batch is not a decision to abandon the batch.
+  const reconciledPosts = store.reconcileOrphanedPostJobs();
+  if (reconciledPosts) store.log(`มีงานโพสต์ค้างอยู่ ${reconciledPosts} งาน — กด "เริ่ม" เพื่อทำต่อ`, "warn");
   const reconciledClips = store.reconcileOrphanedClipJobs();
   if (reconciledClips) store.log(`มีคิวดึงคลิปค้างอยู่ ${reconciledClips} สินค้า — กด "เริ่ม" เพื่อทำต่อ`, "warn");
+
+  // Watch for phones being plugged and unplugged. 6s is slow enough not to matter
+  // and fast enough that plugging a cable in shows up before the operator looks
+  // back at the screen.
+  postRunner.registerChangeHook(pushState);
+
+  refreshAdb();
+  setInterval(refreshAdb, 6000).unref?.();
 
   return new Promise((resolve, reject) => {
     // Both handlers are registered and torn down as a PAIR, per attempt. The
@@ -1743,6 +2688,7 @@ export function start({ port = Number(process.env.PORT || DEFAULT_PORT), attempt
         // Ask the socket what it bound rather than trusting `p` — the one value
         // that cannot be stale no matter how the retry went.
         const bound = server.address()?.port ?? p;
+        boundPort = bound;
         publishPort(bound);
         store.log(`Bridge listening on ${HOST}:${bound}`);
         resolve({ port: bound, url: `http://${HOST}:${bound}` });

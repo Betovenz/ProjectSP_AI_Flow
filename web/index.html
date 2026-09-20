@@ -87,8 +87,23 @@
                   <button type="button" class="btn btn-primary" id="autoRun">เริ่มอัตโนมัติ</button>
                 </div>
               </div>
+              <!-- แคปชั่นโพสต์ — the words that go in Shopee's caption box on the
+                   phone. Typed here because this is the page that lists orders,
+                   and it is saved into the order's connect log, which is what the
+                   posting side actually reads. Applies to the rows currently
+                   shown, so the filter box above is how one order is picked out. -->
+              <div class="queue-tools">
+                <label class="field" style="flex:1 1 340px">
+                  <small>แคปชั่นโพสต์ (Shopee ตัดที่ 150 ตัวอักษร)</small>
+                  <input id="queueCaption" maxlength="150" autocomplete="off"
+                         placeholder="เช่น ตุ๊กตาหมูนุ่มมาก ส่งไว เก็บเงินปลายทางได้" />
+                </label>
+                <span class="mono" id="queueCaptionCount" style="align-self:flex-end;padding-bottom:9px">0/150</span>
+                <button type="button" class="btn" id="queueCaptionApply" style="align-self:flex-end"
+                        title="ใส่แคปชั่นนี้ให้ทุกงานที่แสดงอยู่ตอนนี้ (ตามตัวกรองและคำค้นด้านบน)">ใส่แคปชั่นให้งานที่แสดงอยู่</button>
+              </div>
               <div class="qrow qhead">
-                <span>#</span><span>PROJECT</span><span>MODEL</span><span>PIPELINE</span><span>STATUS</span><span>ETA</span><span></span>
+                <span>#</span><span>PROJECT</span><span>แหล่ง</span><span>MODEL</span><span>PIPELINE</span><span>STATUS</span><span>ETA</span><span></span>
               </div>
               <div class="scroll qbody" id="queueBody"></div>
               <div class="pager hidden" id="queuePager"></div>
@@ -158,11 +173,16 @@
                   </label>
                 </div>
 
-                <div class="grid-3">
+                <div class="grid-4">
                   <label class="field">
                     <small>จำนวนฉาก</small>
                     <input type="number" id="sceneCount" min="1" max="50" step="1" class="mono" />
                     <span class="hint" id="sceneCountNote"></span>
+                  </label>
+                  <label class="field">
+                    <small>วิธีเพิ่มฉาก</small>
+                    <select id="sceneMode"></select>
+                    <span class="hint" id="sceneModeNote"></span>
                   </label>
                   <label class="field">
                     <small>ข้อความในวิดีโอ</small>
@@ -181,19 +201,22 @@
                   <div class="dir-grid" id="directionGrid"></div>
                 </div>
 
-                <label class="field">
-                  <small>Prompt เพิ่มเติม (ใช้กับทุกฉาก · ไม่บังคับ)</small>
-                  <textarea id="extraPrompt" rows="3" style="height:76px" placeholder="อยากให้เน้นอะไรเป็นพิเศษ…"></textarea>
-                </label>
+                <section class="flow-prompt-section">
+                  <strong>3. แก้ Prompt รูป</strong>
+                  <p class="hint">แก้ “รูปแบบภาพ” และ “Text สำหรับโหมดมีข้อความ” แยกกัน ระบบเติมคำขึ้นต้น, Background จาก Video Style และคำใบ้ฉากหลังให้อัตโนมัติ โดยไม่แสดงในกล่องแก้ไข ปุ่ม “กลับ Default” คืนค่าเริ่มต้นของแต่ละส่วน</p>
+                  <div id="imagePromptSets"></div>
+                </section>
+                <section class="flow-prompt-section">
+                  <strong>4. Prompt บังคับใช้</strong>
+                  <p class="hint">แบ่งเป็นชุดตัวหนังสือ บทพูด และข้อห้าม ลบจนว่าง = ไม่ส่งชุดนั้น กด “กลับ Default” เพื่อใช้ค่าปัจจุบันของระบบ ชุดตัวหนังสือใช้กับฉาก 1 เท่านั้น</p>
+                  <div id="videoPromptSets"></div>
+                </section>
+                <section class="flow-prompt-section">
+                  <strong>5. คำสั่งวิดีโอรายฉาก</strong>
+                  <p class="hint">แก้คำสั่งของแต่ละฉากได้โดยตรง ข้อความนี้แทนส่วนคำสั่งฉาก ข้อมูลสินค้า บทพูด และข้อห้ามยังประกอบจากกล่องด้านบน</p>
+                  <div id="sceneVideoPromptEditor"></div>
+                </section>
 
-                <div class="field">
-                  <div class="section-label">
-                    <small>Prompt ต่อฉาก · <span id="sceneCountLabel">1</span> ฉาก</small>
-                    <button type="button" class="btn btn-sm btn-accent" id="addScene">+ เพิ่มฉาก</button>
-                  </div>
-                  <div id="sceneList"></div>
-                  <p class="note">แต่ละฉากเจนภาพเฟรมแรก + วิดีโอของตัวเองแยกกัน แล้ว Flow ต่อรวมเป็นวิดีโอเดียวตอนจบงาน (ฉากเดียว = ข้ามขั้นต่อวิดีโอ) ข้อความในช่องฉากเป็น <em>คำสั่งเสริม</em> ที่ต่อท้าย prompt ของฉากนั้น ไม่ใช่ prompt ทั้งก้อน — เว้นว่างได้</p>
-                </div>
               </div>
             </section>
 
@@ -220,12 +243,16 @@
                 </div>
 
                 <div class="field">
-                  <small>Prompt ภาพ (เฟรมแรก)</small>
+                  <small>Prompt ภาพ (ฉากที่เลือก)</small>
                   <div class="preview-box" id="previewImagePrompt">—</div>
                 </div>
                 <div class="field">
                   <small>Prompt วิดีโอ</small>
                   <div class="preview-box" id="previewVideoPrompt">—</div>
+                </div>
+                <div class="field hidden" id="previewCharacterField">
+                  <small>Prompt ภาพตัวละครอ้างอิง</small>
+                  <div class="preview-box" id="previewCharacterPrompt">—</div>
                 </div>
                 <div class="field hidden" id="flowCheckResult">
                   <small>ผลตรวจการเชื่อมต่อ Flow</small>
@@ -387,6 +414,9 @@
                     <label class="field"><small>ราคาสูงสุด ฿</small><input type="number" id="cMaxPrice" min="0" step="10" class="mono" /></label>
                     <label class="field"><small>เรตติ้งขั้นต่ำ</small><input type="number" id="cMinRating" min="0" max="5" step="0.1" class="mono" /></label>
                     <label class="field"><small>คลิป/สินค้า (1–20)</small><input type="number" id="fVideoCount" min="1" max="20" step="1" class="mono" /></label>
+                    <!-- 0 = ไม่จำกัด. The title says so too, because a lone "0" in a
+                         number box reads as "none" at least as often as "all". -->
+                    <label class="field"><small>จำกัดจำนวน/คำค้น (0 = ไม่จำกัด)</small><input type="number" id="fMaxPerKw" min="0" step="1" class="mono" title="ต่อ 1 คำค้น เข้าคิวได้มากสุดกี่สินค้า — นับหลังกรองเงื่อนไขแล้ว · 0 = ไม่จำกัด" /></label>
                     <label class="field">
                       <small>หน่วงระหว่างสินค้า (วิ)</small>
                       <span style="display:flex;align-items:center;gap:6px">
@@ -499,6 +529,19 @@
               </div>
               <div class="scroll" id="mergeBody"></div>
               <div class="pager hidden" id="mergePager"></div>
+              <!-- แคปชั่นโพสต์ for a merged video. Same field, same limit and same
+                   destination as the one on the Jobs Queue page — a merged clip is
+                   posted through exactly the same form. It is attached to the jobs
+                   this batch creates, so it belongs beside the start buttons rather
+                   than in the rules panel (which holds settings that persist). -->
+              <div class="queue-tools" style="padding:12px 0 0">
+                <label class="field" style="flex:1 1 340px">
+                  <small>แคปชั่นโพสต์ (Shopee ตัดที่ 150 ตัวอักษร)</small>
+                  <input id="mergeCaption" maxlength="150" autocomplete="off"
+                         placeholder="เช่น รีวิวจากผู้ซื้อจริง ของถึงไว กดลิงก์ใต้คลิป" />
+                </label>
+                <span class="mono" id="mergeCaptionCount" style="align-self:flex-end;padding-bottom:9px">0/150</span>
+              </div>
               <div class="merge-foot">
                 <span class="mono" id="mergeSummary">รวม 00:00 · ประมาณ 0 วิดีโอผลลัพธ์</span>
                 <!-- The footer spreads its children apart, so the two start
@@ -720,23 +763,412 @@
           </div>
         </section>
 
-        <section class="page" data-page="post">
-          <div class="placeholder"><div>
-            <h3>Post Video</h3>
-            <p>ยังไม่ได้ทำในรอบนี้ — ส่วนโพสต์อัตโนมัติผ่าน adb อยู่นอกขอบเขต genvideo</p>
-          </div></div>
+        <!-- The pages below are scaffolding: nav, routing and headers are real, the
+             bodies are not built yet. Each one names the reference project that
+             already solves it, so the next person to open one knows where to read
+             rather than where to guess. -->
+
+        <section class="page" data-page="showcase">
+          <div class="product-body">
+            <section class="col">
+              <div class="col-head">
+                <h2 id="showcaseHead">สินค้าใน showcase · 0 รายการ</h2>
+                <div class="actions">
+                  <button type="button" class="btn btn-sm" id="showcaseSelectAll">เลือกทั้งหมด</button>
+                  <button type="button" class="btn btn-sm btn-accent" id="showcaseToQueue">ส่งเข้าคิวเจน</button>
+                </div>
+              </div>
+              <div class="scroll" id="showcaseList"></div>
+              <div class="pager hidden" id="showcasePager"></div>
+            </section>
+
+            <section class="col">
+              <div class="col-head">
+                <h2>ช่อง TikTok</h2>
+                <div class="actions">
+                  <button type="button" class="btn btn-sm" id="showcaseAddChannel">สแกนบัญชี</button>
+                </div>
+              </div>
+              <div class="scroll" id="showcaseRail" style="padding:14px 0;display:flex;flex-direction:column;gap:14px">
+                <label class="field">
+                  <small>ดึง showcase จากช่อง</small>
+                  <select id="showcaseChannel"></select>
+                  <span class="hint" id="showcaseChannelHint"></span>
+                </label>
+
+                <button type="button" class="btn btn-primary" id="showcasePull">ดึง showcase ของช่องนี้</button>
+
+                <div class="metrics" id="showcaseStats" style="gap:18px"></div>
+
+                <div class="hr"></div>
+
+                <label class="check-row">
+                  <input type="checkbox" id="showcaseHideOos" />
+                  <span>ซ่อนสินค้าหมดสต๊อก</span>
+                </label>
+
+                <button type="button" class="btn btn-sm btn-danger" id="showcaseDeleteChannel">ลบช่องนี้</button>
+
+                <div class="hr"></div>
+                <p class="note">ดึงผ่าน <span class="mono">showcase_product/list</span> ด้วย session cookie ของช่องที่เลือก — สลับช่องได้โดยไม่ต้องล็อกเอาต์ Chrome</p>
+                <!-- Stated in the UI, not just the README: the operator is the one
+                     who decides whether that trade is acceptable on their machine. -->
+                <p class="note">การเพิ่มช่องจะเก็บ session cookie ของบัญชีนั้นไว้ใน <span class="mono">data/genclip.json</span> แบบไม่เข้ารหัส เหมือน API key — ใครเปิดไฟล์นี้ได้ จะเข้าบัญชี TikTok ได้ ลบช่องออกเมื่อไม่ใช้แล้ว</p>
+                <p class="note">สินค้าจาก showcase เป็น product id ของ TikTok ไม่ใช่ลิงก์ Shopee จึงส่งไป "ดึงคลิปรีวิว" ไม่ได้ — ส่งเข้าคิวเจนได้อย่างเดียว</p>
+              </div>
+            </section>
+          </div>
         </section>
+
+        <!-- Post Video Shopee — laid out from the handoff's "Post Video" screen:
+             devices are the page, the rail holds the settings and the queue. The
+             TikTok page is meant to be identical and is deliberately left alone
+             for now. -->
+        <!-- The two phone-posting pages are ONE screen, laid out from the handoff's
+             "Post Video": devices are the page, the rail holds the settings and
+             the queue. They differ only in destination, caption limit and the
+             footnote, so they are rendered by one function (renderPhonePost) —
+             the version where each had its own copy is how the Shopee page ended
+             up with fixes the TikTok page never got. -->
+        <section class="page" data-page="postShopee">
+          <div class="product-body">
+            <section class="col">
+              <div class="col-head">
+                <h2 id="psHead">เครื่องที่เชื่อมต่อ</h2>
+                <div class="actions">
+                  <button type="button" class="btn btn-sm" id="psRefresh">รีเฟรช adb</button>
+                  <button type="button" class="btn btn-sm btn-primary" id="psSend" disabled>ส่งงานโพสต์</button>
+                </div>
+              </div>
+              <div class="dev-grid" id="psDevices"></div>
+            </section>
+
+            <div class="rail">
+              <section>
+                <div class="col-head"><h2>ตั้งค่าการโพสต์</h2></div>
+                <div class="rail-form">
+                  <div class="grid-2">
+                    <label class="field">
+                      <small>เว้นระยะต่อโพสต์</small>
+                      <select id="psSpacing">
+                        <option value="none">ต่อเนื่อง ไม่เว้น</option>
+                        <option value="random8_20">สุ่ม 8–20 นาที</option>
+                        <option value="fixed15">คงที่ 15 นาที</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <small>เมื่ออัปโหลดเสร็จ</small>
+                      <select id="psFinalize">
+                        <option value="">หยุดที่หน้าโพสต์</option>
+                        <option value="post">กดโพสต์ให้เลย</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label class="field">
+                    <small>วิดีโอ <span class="hint" id="psVideoHint"></span></small>
+                    <select id="psVideo" multiple size="4"></select>
+                  </label>
+                  <label class="field">
+                    <small>แคปชั่นเริ่มต้น <span class="hint" id="psCapCount">0 / 150</span></small>
+                    <textarea id="psCaption" rows="2" maxlength="150" placeholder="ข้อความใต้คลิป (Shopee รับได้ 150 ตัวอักษร)"></textarea>
+                  </label>
+                  <div class="btn-pair">
+                    <button type="button" class="btn btn-sm" id="psTestOne">ทดสอบ 1 เครื่อง</button>
+                    <button type="button" class="btn btn-sm btn-danger" id="psStop">หยุดโพสต์</button>
+                  </div>
+                </div>
+              </section>
+
+              <section class="col">
+                <div class="col-head">
+                  <h2>คิวงานโพสต์</h2>
+                  <div class="actions">
+                    <button type="button" class="btn btn-sm" id="psClear">ล้างที่จบแล้ว</button>
+                    <small class="mono" id="psQueueCount">0 งาน</small>
+                  </div>
+                </div>
+                <div class="scroll" id="psQueue"></div>
+              </section>
+            </div>
+          </div>
+        </section>
+        <section class="page" data-page="postTiktok">
+          <div class="product-body">
+            <section class="col">
+              <div class="col-head">
+                <h2 id="ptHead">เครื่องที่เชื่อมต่อ</h2>
+                <div class="actions">
+                  <button type="button" class="btn btn-sm" id="ptRefresh">รีเฟรช adb</button>
+                  <button type="button" class="btn btn-sm btn-primary" id="ptSend" disabled>ส่งงานโพสต์</button>
+                </div>
+              </div>
+              <div class="dev-grid" id="ptDevices"></div>
+            </section>
+
+            <div class="rail">
+              <section>
+                <div class="col-head"><h2>ตั้งค่าการโพสต์</h2></div>
+                <div class="rail-form">
+                  <div class="grid-2">
+                    <label class="field">
+                      <small>เว้นระยะต่อโพสต์</small>
+                      <select id="ptSpacing">
+                        <option value="none">ต่อเนื่อง ไม่เว้น</option>
+                        <option value="random8_20">สุ่ม 8–20 นาที</option>
+                        <option value="fixed15">คงที่ 15 นาที</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <small>เมื่ออัปโหลดเสร็จ</small>
+                      <select id="ptFinalize">
+                        <option value="">หยุดที่หน้าโพสต์</option>
+                        <option value="post">กดโพสต์ให้เลย</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label class="field">
+                    <small>วิดีโอ <span class="hint" id="ptVideoHint"></span></small>
+                    <select id="ptVideo" multiple size="4"></select>
+                  </label>
+                  <label class="field">
+                    <small>แคปชั่นเริ่มต้น <span class="hint" id="ptCapCount">0 / 2200</span></small>
+                    <textarea id="ptCaption" rows="2" maxlength="2200" placeholder="ข้อความใต้คลิป ใส่ #แฮชแท็ก ได้"></textarea>
+                  </label>
+                  <div class="btn-pair">
+                    <button type="button" class="btn btn-sm" id="ptTestOne">ทดสอบ 1 เครื่อง</button>
+                    <button type="button" class="btn btn-sm btn-danger" id="ptStop">หยุดโพสต์</button>
+                  </div>
+                </div>
+              </section>
+
+              <section class="col">
+                <div class="col-head">
+                  <h2>คิวงานโพสต์</h2>
+                  <div class="actions">
+                    <button type="button" class="btn btn-sm" id="ptClear">ล้างที่จบแล้ว</button>
+                    <small class="mono" id="ptQueueCount">0 งาน</small>
+                  </div>
+                </div>
+                <div class="scroll" id="ptQueue"></div>
+              </section>
+            </div>
+          </div>
+        </section>
+        <section class="page" data-page="postWeb">
+          <div class="product-body">
+            <section class="col">
+              <div class="col-head">
+                <h2 id="postWebHead">คิวโพสต์ · 0</h2>
+                <div class="actions">
+                  <button type="button" class="btn btn-sm" id="postWebClear">ล้างงานที่จบแล้ว</button>
+                  <button type="button" class="btn btn-sm btn-primary" id="postWebRun">เริ่ม</button>
+                </div>
+              </div>
+              <div class="scroll" id="postWebQueue"></div>
+              <div class="pager hidden" id="postWebPager"></div>
+            </section>
+
+            <section class="col">
+              <div class="col-head"><h2>เพิ่มงานโพสต์</h2></div>
+              <div class="scroll" style="padding:14px 0;display:flex;flex-direction:column;gap:13px">
+                <label class="field">
+                  <small>วิดีโอ</small>
+                  <select id="postWebVideo" multiple size="6" style="height:auto"></select>
+                  <span class="hint" id="postWebVideoHint">เลือกได้หลายไฟล์ — กด Ctrl หรือ Shift ค้างไว้</span>
+                </label>
+                  <p class="note">โพสต์ผ่าน Chrome ที่ล็อกอิน TikTok ไว้ — ไม่ต้องใช้มือถือ เลือกช่องได้ที่หน้า Tiktok Account</p>
+                <label class="field">
+                  <small>แคปชั่น</small>
+                  <textarea id="postWebCaption" rows="3" placeholder="ข้อความใต้คลิป ใส่ #แฮชแท็ก ได้"></textarea>
+                </label>
+                <label class="check-row">
+                  <input type="checkbox" id="postWebAutoPost" />
+                  <span>กดโพสต์ให้อัตโนมัติ</span>
+                </label>
+                <p class="note">ถ้าไม่ติ๊ก ระบบจะอัปโหลดและใส่แคปชั่นให้ แล้ว<strong>หยุดไว้ที่หน้าโพสต์</strong>ให้ตรวจก่อนกดเอง — โพสต์สาธารณะที่ผิดเอาคืนไม่ได้</p>
+                <button type="button" class="btn btn-accent" id="postWebAdd" disabled>เพิ่มเข้าคิว</button>
+                <div class="hr"></div>
+                <p class="note">ขับ tiktok.com ใน Chrome ผ่าน extension — ไม่ต้องใช้มือถือ · รองรับปักตะกร้าสินค้าและตั้งค่าโพสต์</p>
+              </div>
+            </section>
+          </div>
+        </section>
+
         <section class="page" data-page="manage">
-          <div class="placeholder"><div>
-            <h3>Manage VDO</h3>
-            <p>ยังไม่ได้ทำในรอบนี้ — การจัดสรรวิดีโอเข้าเครื่องต้องรอส่วน adb ก่อน</p>
-          </div></div>
+          <div class="acct-page acct-page-5">
+            <div class="acct-note" id="libNote" hidden></div>
+
+            <!-- Which platform this page is about. Same control and same idea as
+                 วางลิงค์ / ค้นหาคำ on the product page: one page, two subjects. It
+                 matters here because "ยังไม่โพสต์" is a different set of files
+                 depending on where you meant to post them. -->
+            <div class="intake" style="grid-template-columns:auto minmax(0,1fr)">
+              <div class="seg" id="libDest">
+                <button type="button" data-dest="shopee" class="on">Shopee</button>
+                <button type="button" data-dest="tiktok">TikTok</button>
+              </div>
+              <p class="note" id="libDestNote" style="align-self:center;margin:0"></p>
+            </div>
+
+            <div class="col-head">
+              <h2 id="libHead">วิดีโอที่เจนเสร็จ · 0</h2>
+              <div class="actions">
+                <div class="seg" id="libFilter">
+                  <button type="button" data-f="all" class="on">ทั้งหมด</button>
+                  <button type="button" data-f="unposted">ยังไม่โพสต์</button>
+                  <button type="button" data-f="posted">โพสต์แล้ว</button>
+                </div>
+                <button type="button" class="btn btn-sm" id="libRefresh">รีเฟรช</button>
+                <button type="button" class="btn btn-sm" id="libSelectAll">เลือกทั้งหมด</button>
+                <button type="button" class="btn btn-sm btn-danger" id="libDelete" disabled>ลบที่เลือก</button>
+              </div>
+            </div>
+
+            <div class="scroll" id="libList"></div>
+            <div class="pager hidden" id="libPager"></div>
+
+            <p class="note" id="libFoot"></p>
+          </div>
         </section>
+        <!-- Set VDO Device — how many finished clips each phone may hold, and the
+             one button that hands them out. The table is drawn from the bridge's
+             own plan (spreadPlan in server/bridge.mjs) so what is previewed here
+             and what the button does are the same computation. -->
+        <section class="page" data-page="setDevice">
+          <div class="sd-page">
+            <div class="acct-note" id="sdNote" hidden></div>
+
+            <div class="sd-bar">
+              <div class="field">
+                <small>คลิปพร้อมโยนเข้าเครื่อง</small>
+                <strong class="sd-pool mono" id="sdPool">0</strong>
+              </div>
+              <label class="field">
+                <small>ปลายทาง</small>
+                <select id="sdDest">
+                  <option value="tiktok">TikTok</option>
+                  <option value="shopee">Shopee</option>
+                </select>
+              </label>
+              <label class="field">
+                <small>วิดีโอต่อเครื่อง / วัน</small>
+                <input id="sdPer" inputmode="numeric" autocomplete="off" />
+              </label>
+              <label class="field">
+                <small>รูปแบบการกระจาย</small>
+                <select id="sdMode">
+                  <option value="even">เท่ากันทุกเครื่อง</option>
+                  <option value="rank">ตามอันดับเครื่อง</option>
+                  <option value="space">ตามพื้นที่ว่าง</option>
+                </select>
+              </label>
+              <label class="field">
+                <small>ห้ามคลิปซ้ำข้ามเครื่อง</small>
+                <select id="sdUnique">
+                  <option value="1">เปิด</option>
+                  <option value="0">ปิด</option>
+                </select>
+              </label>
+              <button type="button" class="btn btn-primary sd-go" id="sdRun">กระจายงานทั้งหมด</button>
+            </div>
+
+            <div class="col-head">
+              <h2 id="sdHead">เครื่องที่รับงาน · 0</h2>
+              <div class="actions">
+                <button type="button" class="btn btn-sm" id="sdAll">เลือกทั้งหมด</button>
+                <button type="button" class="btn btn-sm" id="sdNone">ไม่เลือกเลย</button>
+                <button type="button" class="btn btn-sm" id="sdSpace">อ่านพื้นที่ว่าง</button>
+                <button type="button" class="btn btn-sm" id="sdRefresh">คำนวณใหม่</button>
+                <button type="button" class="btn btn-sm btn-accent" id="sdStart">เริ่มคิวโพสต์</button>
+              </div>
+            </div>
+
+            <div class="sd-row sd-head">
+              <span></span><span>อันดับ</span><span>เครื่อง</span><span>SERIAL</span><span>สถานะ</span>
+              <span>ในเครื่องแล้ว</span><span>โควตาเครื่องนี้</span><span>โยนเพิ่ม</span>
+              <span>โหลด / โควตา</span><span>พื้นที่ว่าง</span>
+            </div>
+            <div class="scroll" id="sdList"></div>
+            <div class="dev-foot">
+              <span id="sdFootLeft"></span>
+              <span id="sdFootRight" class="mono"></span>
+            </div>
+          </div>
+        </section>
+        <!-- จัดการ ADB — the handoff's screen 7: an editable table on the left
+             (rank and name are inputs, rows drag to reorder), bulk commands and a
+             live adb tail on the right. -->
         <section class="page" data-page="adb">
-          <div class="placeholder"><div>
-            <h3>จัดการ ADB</h3>
-            <p>ยังไม่ได้ทำในรอบนี้</p>
-          </div></div>
+          <div class="product-body">
+            <section class="col">
+              <div class="acct-note" id="devNote" hidden></div>
+
+              <div class="dev-tools">
+                <label class="intake-box">
+                  <span><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="6.5"></circle><path d="M16 16l4.5 4.5"></path></svg></span>
+                  <input id="devSearch" placeholder="ค้นหาชื่อ / serial" autocomplete="off" />
+                </label>
+                <button type="button" class="btn btn-sm" id="devAutoRank">เรียงอันดับอัตโนมัติ</button>
+                <button type="button" class="btn btn-sm" id="devReconnect">ต่อเครื่องที่หลุดใหม่</button>
+                <button type="button" class="btn btn-sm btn-primary" id="devScan">สแกนเครื่อง</button>
+              </div>
+
+              <div class="dev-row dev-head">
+                <span></span><span>อันดับ</span><span>ชื่อเครื่อง</span><span>SERIAL</span>
+                <span>รุ่น</span><span>บัญชีในเครื่อง</span><span>สถานะ</span><span></span>
+              </div>
+              <div class="scroll" id="devList"></div>
+              <div class="dev-foot">
+                <span id="devFootLeft"></span>
+                <span id="devFootRight" class="mono"></span>
+              </div>
+            </section>
+
+            <div class="rail">
+              <section>
+                <div class="col-head"><h2>คำสั่งกับหลายเครื่อง</h2></div>
+                <div class="bulk-grid" id="devBulk">
+                  <button type="button" class="btn btn-sm" data-cmd="wake">ปลุกหน้าจอทั้งหมด</button>
+                  <button type="button" class="btn btn-sm" data-cmd="openTiktok">เปิดแอป TikTok</button>
+                  <button type="button" class="btn btn-sm" data-cmd="openShopee">เปิดแอป Shopee</button>
+                  <button type="button" class="btn btn-sm" data-cmd="clearUploads">ล้างไฟล์ค้าง</button>
+                  <button type="button" class="btn btn-sm" data-cmd="checkState">ตรวจสถานะเครื่อง</button>
+                  <button type="button" class="btn btn-sm" data-cmd="restartAdb">รีสตาร์ท adb</button>
+                  <button type="button" class="btn btn-sm" data-cmd="disconnect">ถอนการเชื่อมต่อ</button>
+                </div>
+              </section>
+
+              <section class="col">
+                <div class="col-head">
+                  <h2>adb log</h2>
+                  <small class="mono" id="devLogMode">tail -f</small>
+                </div>
+                <div class="logbox adblog" id="devLog"></div>
+              </section>
+            </div>
+          </div>
+        </section>
+        <section class="page" data-page="tiktokAccount">
+          <div class="acct-page">
+            <div class="acct-note" id="acctDupNote" hidden></div>
+
+            <div class="acct-scan" id="acctScanBar" hidden>
+              <span class="spin"></span>
+              <span id="acctScanText"></span>
+            </div>
+
+            <div class="col-head">
+              <h2 id="acctHead">บัญชีที่สแกนได้ · 0</h2>
+              <div class="actions">
+                <button type="button" class="btn btn-sm" id="acctVerifyAll">ตรวจ session ทั้งหมด</button>
+                <button type="button" class="btn btn-sm btn-primary" id="acctScan">สแกนใหม่ทุกโปรไฟล์</button>
+              </div>
+            </div>
+
+            <div class="scroll" id="acctList"></div>
+
+            <p class="note" id="acctFoot"></p>
+          </div>
         </section>
 
       </div>

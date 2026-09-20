@@ -26,7 +26,7 @@ import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:f
 import { basename, join } from "node:path";
 import * as store from "./store.mjs";
 import { ffmpegPath, inspect, parseProgress, run } from "./ffmpeg.mjs";
-import { MEDIA_DIR, genOrderNumber, mediaUrlFor, orderPaths } from "./media-store.mjs";
+import { MEDIA_DIR, genOrderNumber, mediaUrlFor, orderPaths, writeConnectLog, SOURCE } from "./media-store.mjs";
 import {
   readFx, rngFrom, shotDurations, fitDurations, MIN_SHOT, motionFilter, pickMotion, flashFilter,
   frameFilter, progressFilter, xfadeGraph, textOverlayFilter, kineticSteps,
@@ -43,6 +43,52 @@ const CARD_SECONDS = 2;
 function fmtSeconds(n) {
   const s = Math.round(n);
   return s >= 60 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : `${s}s`;
+}
+
+/**
+ * This job's row in the "Connect" log — the file the phone-posting side reads to
+ * fill Shopee's post form (see writeConnectLog in media-store.mjs).
+ *
+ * Same key set as the one server/runner.mjs writes for a Flow job, so a reader
+ * never has to know which pipeline produced the video. The fields a re-cut
+ * genuinely does not have are present and EMPTY rather than absent: a missing key
+ * and an empty one read the same to a form filler, but only the empty one proves
+ * the writer knew about it.
+ *
+ * aiLabel is FALSE here and that is the point of the whole file. Every frame in a
+ * merged video was filmed by a real buyer; only Flow output is generated. Shopee's
+ * post form has a "ครีเอเตอร์เพิ่มป้ายกำกับ AI ไปยังเนื้อหานี้" switch, and
+ * ticking it for footage a person shot — or leaving it untouched for footage a
+ * model produced — is a false declaration to the platform, not a display detail.
+ *
+ * Exported so the shape can be checked without running an encode
+ * (tools/check-connectlog.mjs); runMergeJob is the only caller in the app.
+ */
+export function mergeConnectPayload(job, { clips = [], finalVideo = "", finishedAt = Date.now() } = {}) {
+  return {
+    // Copied off the JOB, never looked up here. The product row can be deleted
+    // (and "ลบคลิปต้นทางหลัง merge" can clear the clip pool) while this job is
+    // still in the queue — the link has to survive that, so the bridge writes it
+    // onto the job at queue time.
+    productId: job.productId || "",
+    productName: job.productName || job.title || "",
+    productUrl: job.productUrl || "",
+    // Nothing was generated: no model, no prompt, no on-screen-text decision.
+    videoModel: "",
+    textMode: "",
+    character: "",
+    // A merged video's "scenes" are the buyer clips it was cut from — the closest
+    // equivalent it has, and the only record of where the footage came from once
+    // the pool entry is gone.
+    sceneCount: clips.length,
+    scenes: clips.map((c, i) => ({ index: i + 1, image: "", video: c.path || "" })),
+    finalVideo,
+    caption: job.postCaption || "",
+    aiLabel: false,
+    status: "done",
+    createdAt: job.createdAt || finishedAt,
+    finishedAt,
+  };
 }
 
 const EXPORTS = {
@@ -119,8 +165,18 @@ function audioFilter(seconds) {
  * Encode one shot to its own file. `extraVideo` carries the per-shot effects
  * (motion, flash) so they run in the SAME pass as the normalise — a second pass
  * would re-encode footage that was already re-encoded, for no gain.
+ *
+ * Exported for server/runner.mjs, which joins a multi-scene Flow job's clips
+ * with the same recipe (see mergeSceneVideos there). The ONE difference it asks
+ * for is `keepAudio`: a Flow scene's audio is the generated speech — the whole
+ * point of the clip — so it maps the source's own track instead of the silence
+ * below. The default is false and every caller in this file leaves it there,
+ * which keeps the review-clip path byte-for-byte what it was: same inputs, same
+ * filter graph, same encoder flags. A caller passing `keepAudio: true` for a
+ * source with NO audio stream gets an ffmpeg mapping error, so the runner probes
+ * first and only asks for it when inspect() says the stream exists.
  */
-async function normaliseShot({ src, dest, startSeconds, seconds, preset, extraVideo = [], isStill = false }, signal) {
+export async function normaliseShot({ src, dest, startSeconds, seconds, preset, extraVideo = [], isStill = false, keepAudio = false }, signal) {
   const args = ["-hide_banner", "-loglevel", "error", "-y"];
   // `-ss` BEFORE `-i` is input seeking: ffmpeg jumps in the container rather
   // than decoding and discarding everything up to that point. Far faster, and
@@ -131,13 +187,15 @@ async function normaliseShot({ src, dest, startSeconds, seconds, preset, extraVi
   if (isStill) args.push("-loop", "1", "-t", String(seconds));
   args.push("-i", src);
 
-  // Generated silence, ALWAYS — the source clip's own track is never mapped, so
-  // whatever the reviewer's phone picked up never reaches the output. Using a
-  // real silent input rather than `-an` keeps every shot the same shape for the
-  // concat that follows.
-  args.push("-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100");
+  // Generated silence, ALWAYS (for review clips) — the source clip's own track
+  // is never mapped, so whatever the reviewer's phone picked up never reaches
+  // the output. Using a real silent input rather than `-an` keeps every shot the
+  // same shape for the concat that follows. Only the runner's `keepAudio` opts
+  // out, and then the source's first audio stream takes the silence's place in
+  // the same filter chain.
+  if (!keepAudio) args.push("-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100");
 
-  const aIn = "[1:a:0]";
+  const aIn = keepAudio ? "[0:a:0]" : "[1:a:0]";
   const vChain = [...extraVideo, videoFilter(preset, seconds)].filter(Boolean).join(",");
   args.push(
     "-filter_complex",
@@ -157,8 +215,11 @@ async function normaliseShot({ src, dest, startSeconds, seconds, preset, extraVi
  * Join the normalised shots. Stream-copy first (instant, no quality loss, and
  * valid precisely because normaliseShot made every input identical); fall back
  * to a re-encoding concat if the demuxer still refuses.
+ *
+ * Exported for server/runner.mjs (same reason as normaliseShot above). `shots`
+ * is joined in ARRAY ORDER — the caller owns the ordering.
  */
-async function concatShots(shots, dest, preset, totalSeconds, signal, onProgress) {
+export async function concatShots(shots, dest, preset, totalSeconds, signal, onProgress) {
   const listFile = `${dest}.txt`;
   // The concat demuxer resolves each path relative to the list file and treats
   // `'` specially, so quote and escape rather than interpolating raw.
@@ -384,7 +445,9 @@ async function runMergeJob(job, onChange, signal) {
   // Seeded from the order number, not Math.random(): re-running a job to chase a
   // bug then produces the SAME cut rather than a new one to chase instead.
   const rng = rngFrom(job.orderNumber);
-  const paths = orderPaths(job.orderNumber);
+  // A merge job inherits the source of the clips it is merging — they were all
+  // generated for one product, so they are all in one source's folders.
+  const paths = orderPaths(job.orderNumber, job.source || SOURCE.SHOPEE);
   const work = join(MEDIA_DIR, "merge-work", job.orderNumber);
   mkdirSync(work, { recursive: true });
 
@@ -671,6 +734,30 @@ async function runMergeJob(job, onChange, signal) {
       store.clearReviewClips(probed.map((c) => c.id).filter(Boolean));
       store.log(`merge ${job.orderNumber}: deleted ${probed.length} source clip(s)`, "warn");
     }
+
+    // ── the connect log ──────────────────────────────────────────────────────
+    // Written here for the same reason server/runner.mjs writes one at the end of
+    // a Flow job: it is what the posting side reads. Until this existed the merge
+    // path wrote NO log at all (`grep -c writeConnectLog server/merge-runner.mjs`
+    // was 0), so a merged video reached the phone with no link, no caption, and
+    // nothing to say it was not AI — the post form then had to guess all three.
+    //
+    // Only on success, matching runner.mjs: a log says "this order produced this
+    // file", and a failed encode produced no file to post.
+    //
+    // The source paths are checked rather than assumed: "ลบคลิปต้นทางหลัง merge"
+    // has just run above, and a record pointing at a file that is not there reads
+    // as corruption instead of as a deliberate cleanup.
+    if (!job.test) {
+      const usedClips = fitted.map((c) => ({ path: existsSync(c.path) ? c.path : "" }));
+      writeConnectLog(job.orderNumber, mergeConnectPayload(job, {
+        clips: usedClips, finalVideo: outFile, finishedAt: Date.now(),
+      }), job.source || SOURCE.SHOPEE);
+    }
+    // A test render is a preview of the fx settings, not an order — it is kept off
+    // the product cards for that reason (bridge.mjs /api/merge/test), and a connect
+    // log for it would put a throwaway file in front of the posting side as if it
+    // were something to publish.
 
     const fxList = [...new Set(used)];
     return {

@@ -1,0 +1,49 @@
+{
+  "manifest_version": 3,
+  "name": "GenClip TikTok",
+  "version": "0.1.1",
+  "description": "GenClip — ตัวกลางเชื่อม TikTok Studio และ TikTok Shop เข้ากับแอป GenClip Studio ที่รันบนเครื่องคุณ",
+  "icons": {
+    "16": "icons/genclip-16.png",
+    "32": "icons/genclip-32.png",
+    "48": "icons/genclip-48.png",
+    "128": "icons/genclip-128.png"
+  },
+  "action": {
+    "default_title": "GenClip TikTok",
+    "default_popup": "src/popup/popup.html",
+    "default_icon": {
+      "16": "icons/genclip-16.png",
+      "32": "icons/genclip-32.png"
+    }
+  },
+  "background": {
+    "service_worker": "src/background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "alarms",
+    "cookies",
+    "scripting",
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "https://*.tiktok.com/*"
+  ],
+  "content_scripts": [
+    {
+      "comment": "TikTok Studio's upload editor. tiktok-dom.js first — it defines the TB helpers tiktok.js is written against. ISOLATED world is enough: this only drives the page's own UI and never calls a TikTok API, so it never needs the page's request headers.",
+      "matches": [
+        "https://www.tiktok.com/tiktokstudio/*"
+      ],
+      "js": [
+        "src/content/tiktok-dom.js",
+        "src/content/tiktok.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

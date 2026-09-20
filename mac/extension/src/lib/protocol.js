@@ -52,7 +52,7 @@ export const ACTION = {
   PING: "ping",
   STATUS: "status",                 // which sites have a usable logged-in tab
   SHOPEE_SEARCH: "shopee.search",   // keyword -> ranked item list (api/v4/search/search_items)
-  SHOPEE_PRODUCT: "shopee.product", // itemid/shopid -> full PDP detail (api/v4/pdp/get_pc)
+  SHOPEE_PRODUCT: "shopee.productPage", // itemid/shopid -> navigate Shopee PDP and read rendered product
   SHOPEE_OFFER: "shopee.offer",     // affiliate commission lookup by KEYWORD (api/v3/offer/product/list)
   // One product's affiliate detail, by item id. Nothing constructs that request:
   // the offer page is opened and its OWN api/v3/offer/product call is captured
@@ -60,16 +60,25 @@ export const ACTION = {
   SHOPEE_OFFER_ITEM: "shopee.offerItem",
   SHOPEE_REVIEWS: "shopee.reviews", // buyer review VIDEOS from the comments (api/v2/item/get_ratings)
   FLOW_ENSURE_TAB: "flow.ensureTab",
-  // The actual Flow HTTP calls (session/project/upload/generate/poll/resolve) run
+  // The actual Flow HTTP calls (project/upload/generate/poll/resolve) run
   // BRIDGE-SIDE (server/flow-client.mjs, plain Node fetch — no CORS concept there
-  // at all), not from the browser page. A cross-origin POST from inside the
-  // labs.google tab to aisandbox-pa.googleapis.com carries an Authorization
-  // header, which disqualifies it from being a CORS-simple request no matter the
-  // Content-Type — a real preflight always happens, and if that's rejected the
-  // browser's fetch() fails as a bare, undiagnosable "Failed to fetch". So the
-  // extension only harvests the two things that genuinely need a real tab:
-  FLOW_HARVEST_COOKIES: "flow.harvestCookies",  // labs.google session cookie, as a Cookie header string
+  // at all), not from the browser page. That split predates the flow.google.com
+  // rewrite and survived it: the new API is same-origin, so CORS is no longer the
+  // reason, but a Node caller still gets no preflight, no page lifecycle and no
+  // tab that can be closed mid-job. So the extension harvests the things that
+  // genuinely need a real signed-in tab and nothing else:
+  FLOW_HARVEST_COOKIES: "flow.harvestCookies",  // -> { cookie, at, bl, sid } — see docs/flow-api-migration.md
   FLOW_MINT_CAPTCHA: "flow.mintCaptcha",        // { action } -> { token } via grecaptcha.enterprise in the real tab
+  // One hop of the "ต่อเนื่อง (Extended)" chain, run by the PAGE: the Boq RPC
+  // `fZytfe` on flow.google.com, which needs `at`/`f.sid`/`bl` and a reCAPTCHA
+  // token minted with FLOW_MINT_CAPTCHA.
+  //
+  // Listed here so this mirror keeps the same string as shared/protocol.mjs — the
+  // whole point of the mirror. NOTE: this copy's own background.js does not
+  // implement the case yet (it is on the flow-api.md migration branch of the
+  // code, see the FLOW_HARVEST_COOKIES note above), so a mac install answers
+  // "ไม่รู้จักคำสั่ง" to it until that port happens.
+  FLOW_EXTEND_SUBMIT: "flow.extendSubmit",
 };
 
 // Job lifecycle.

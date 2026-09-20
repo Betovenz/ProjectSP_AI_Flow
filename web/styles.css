@@ -222,7 +222,18 @@ h1, h2, h3, p { margin: 0; }
   border-right: 1px solid var(--border); background: var(--bg-subtle);
   padding: 12px 10px;
 }
-.nav { display: flex; flex-direction: column; gap: 1px; min-height: 0; overflow-y: auto; }
+/* The nav scrolls once the window is short — 13 items do not fit at MIN_HEIGHT.
+ * A classic scrollbar takes its ~11px out of the LAYOUT, and at the compact
+ * breakpoints the label column only has ~83-94px to begin with: the moment the
+ * nav started scrolling, "Manage Device", "Setting Prompt" and
+ * "ดึงสินค้า Showcase" all began clipping, on a window width that had rendered
+ * them fine the day before. Bleeding the nav out into the sidebar's own 10px
+ * padding puts the scrollbar in that gutter instead of in the labels. */
+.nav {
+  display: flex; flex-direction: column; gap: 1px; min-height: 0;
+  overflow-y: auto; scrollbar-width: thin;
+  margin-right: -10px;
+}
 
 /* ── grouped sidebar ────────────────────────────────────────────────────────
  * Group headers are a quiet LABEL, not a full-height button: four groups as
@@ -262,6 +273,14 @@ h1, h2, h3, p { margin: 0; }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .nav-item.on span { color: var(--accent); font-weight: 600; }
+
+/* Buys back 8px per label at the widths where every pixel is already spoken for.
+ * Lives HERE and not with the other compact-layout overrides at the top of the
+ * file: those set custom properties, which cascade from anywhere, while this
+ * overrides a plain rule of equal specificity and would lose on source order. */
+@media (max-width: 1339px) {
+  .nav-item { padding: 0 7px; gap: 8px; }
+}
 .nav-item i { font-style: normal; font-size: 11px; color: var(--text-faint-2); font-family: var(--mono); }
 
 .sidebar-foot { margin-top: auto; display: flex; flex-direction: column; gap: 9px; padding-top: 12px; }
@@ -404,6 +423,7 @@ h1, h2, h3, p { margin: 0; }
   grid-template-columns:
     28px
     minmax(var(--qcol-project), 1.5fr)
+    46px
     minmax(84px, 110px)
     minmax(var(--qcol-pipeline), 1.4fr)
     minmax(96px, 118px)
@@ -411,6 +431,16 @@ h1, h2, h3, p { margin: 0; }
     34px;
   align-items: center; gap: var(--col-gap); padding: 0 4px;
 }
+
+/* Which shop the product came from. Two letters rather than a word: the column is
+ * 46px because the queue is already tight, and SP/TTK are the same tokens the
+ * media folders use, so the label on screen and the folder on disk read alike. */
+.src-tag {
+  display: inline-block; padding: 2px 6px; border-radius: 5px;
+  font: 500 10.5px var(--mono); letter-spacing: .3px; text-align: center;
+  border: 1px solid var(--border); color: var(--text-subtle); background: var(--bg-subtle);
+}
+.src-tag.ttk { border-color: var(--accent-border); color: var(--accent); background: var(--accent-bg); }
 .qhead {
   flex: 0 0 auto; height: 34px; border-bottom: 1px solid var(--border);
   font-size: 11.5px; font-weight: 500; color: var(--text-subtle);
@@ -498,7 +528,16 @@ h1, h2, h3, p { margin: 0; }
 
 /* ───────────────────────────────────────────────── ค้นหาสินค้า */
 .product-page { height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 16px; }
-.product-body { min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) var(--rail-w); gap: var(--gutter); }
+/* `height: 100%` so this works as a page's ONLY child too, not just as the second
+ * row of .product-page. Without it the Showcase page — which has no intake bar
+ * above it — had nothing bounding its height: the list grew to all 100 rows
+ * instead of scrolling inside itself, the grid stretched past the viewport, and
+ * the rail ended up off-screen to the right. On .product-page the row already
+ * resolves the height, so this is a no-op there. */
+.product-body {
+  min-height: 0; height: 100%;
+  display: grid; grid-template-columns: minmax(0, 1fr) var(--rail-w); gap: var(--gutter);
+}
 
 .intake {
   display: grid;
@@ -570,6 +609,13 @@ h1, h2, h3, p { margin: 0; }
   gap: 12px; align-items: center; padding: 10px 4px; border-bottom: 1px solid var(--border-faint);
 }
 .hit:hover { background: var(--bg-subtle); }
+/* A row that exists but cannot be acted on: out of stock, or not taggable on a
+ * post. Dimmed rather than hidden, because "52 of my products are missing —
+ * which ones?" needs an answer the operator can actually see. The tickbox is
+ * disabled in markup too; opacity alone still lets a click through. */
+.hit.dim { opacity: .5; }
+.hit.dim .pick input { cursor: not-allowed; }
+.hit-score .sent-n.bad { color: var(--danger); }
 .hit .shot { height: 52px; border-radius: 6px; background: var(--skeleton); overflow: hidden; }
 .hit .shot img { width: 100%; height: 100%; object-fit: cover; }
 .hit-main { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
@@ -632,42 +678,20 @@ h1, h2, h3, p { margin: 0; }
 .preset-list button.on { background: var(--accent-bg); }
 .preset-list strong { font-size: 13px; font-weight: 400; color: var(--text); }
 .preset-list button.on strong { color: var(--accent); font-weight: 600; }
-.preset-list small { font-size: 11.5px; color: var(--text-faint); font-family: var(--mono); }
+.preset-list small { font-size: 11.5px; color: var(--text-faint); font-family: var(--ui); }
 
 .prompt-form {
   flex: 1 1 auto; min-height: 0; overflow-y: auto;
   padding: 14px 0; display: flex; flex-direction: column; gap: 16px;
 }
-.section-label {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  font-size: 12px; color: var(--text-subtle);
-}
-.scene-row {
-  display: grid; grid-template-columns: 74px minmax(0, 1fr) 30px;
-  align-items: start; gap: 12px; padding: 12px 0; border-top: 1px solid var(--border-faint);
-}
-.scene-row > strong {
-  font-size: 11.5px; font-weight: 600; color: var(--text-subtle);
-  font-family: var(--mono); padding-top: 9px;
-}
-.scene-row textarea {
-  height: 54px; resize: none; border: 1px solid var(--border-strong); border-radius: 8px;
-  background: var(--bg); padding: 8px 10px; font-size: 12.5px; line-height: 1.55; outline: none;
-}
-.scene-row .del {
-  width: 28px; height: 28px; margin-top: 5px; border-radius: 6px;
-  border: 1px solid var(--border); background: var(--bg); color: var(--danger-text);
-  display: grid; place-items: center; font-size: 14px; padding: 0;
-}
-.scene-row .del:hover { background: var(--danger-bg); }
-
 .dir-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .dir-grid .custom { margin-top: 6px; }
+.prompt-template-editor { resize: vertical !important; min-height: 130px; font-family: var(--ui); }
 
 .preview-box {
   padding: 11px 12px; border: 1px solid var(--border); border-radius: 8px;
   background: var(--bg-inset); font-size: 12px; line-height: 1.75;
-  color: var(--text-secondary); font-family: var(--mono);
+  color: var(--text-secondary); font-family: var(--ui);
   white-space: pre-wrap; word-break: break-word;
 }
 /* Flow handshake check — one row per step, so a failure names the step */
@@ -700,9 +724,96 @@ h1, h2, h3, p { margin: 0; }
   height: 100%; display: grid; place-items: center;
   border: 1px dashed var(--border); border-radius: 9px; background: var(--bg-inset);
 }
-.placeholder div { text-align: center; max-width: 460px; padding: 24px; }
+.placeholder div { text-align: center; max-width: 520px; padding: 24px; }
 .placeholder h3 { font-size: 15px; font-weight: 600; color: var(--text-secondary); margin-bottom: 8px; }
 .placeholder p { font-size: 13px; color: var(--text-subtle); line-height: 1.75; }
+/* The "which ref solves this" line. Set apart from the description above it so an
+   unbuilt page says what it is first and where to read second, in that order. */
+.placeholder .hint {
+  margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border);
+  font-size: 11.5px; color: var(--text-faint); line-height: 1.7;
+}
+.placeholder code {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 10.8px; padding: 1px 4px; border-radius: 4px;
+  background: var(--bg-sunken, rgba(127, 140, 158, .14)); color: var(--text-subtle);
+}
+
+/* ── Manage Tiktok Account ─────────────────────────────────────────────────
+ * One flat table of every account any Chrome profile reported, with the profile
+ * as a column. Accounts are DISCOVERED by scanning, never added by hand, and a
+ * duplicate collapses onto the newest scan — so there is no add button and no
+ * duplicate row to resolve, only a note saying it happened. */
+.acct-page { height: 100%; display: grid; grid-template-rows: auto auto auto minmax(0, 1fr) auto; gap: 8px; }
+
+/* The scan opens a browser tab, can wait on a person, then calls TikTok's APIs.
+ * Without a line saying which of those it is doing, a button that takes a minute
+ * reads as a button that did nothing. */
+.acct-scan {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 12px; border: 1px solid var(--accent-border); border-radius: 8px;
+  background: var(--accent-bg); color: var(--text-secondary); font-size: 12.5px;
+}
+/* An author `display` beats the UA stylesheet's `[hidden] { display: none }`, so
+ * the hidden state has to be spelled out — the same trap .acct-note already hit. */
+.acct-scan[hidden] { display: none !important; }
+.acct-scan .spin {
+  width: 13px; height: 13px; flex: 0 0 auto; border-radius: 50%;
+  border: 2px solid var(--accent-border); border-top-color: var(--accent);
+  animation: acct-spin .7s linear infinite;
+}
+@keyframes acct-spin { to { transform: rotate(360deg); } }
+.acct-scan.bad { border-color: rgba(220, 38, 38, .35); background: var(--danger-bg); }
+.acct-scan.bad .spin { animation: none; border-color: var(--danger); border-top-color: var(--danger); }
+.acct-scan.ok { border-color: rgba(22, 163, 74, .35); background: rgba(22, 163, 74, .07); }
+.acct-scan.ok .spin { animation: none; border-color: var(--success); border-top-color: var(--success); }
+.acct-note {
+  display: flex; gap: 9px; align-items: flex-start; padding: 9px 12px; border-radius: 8px;
+  background: rgba(217, 119, 6, .10); border: 1px solid rgba(217, 119, 6, .35);
+  font-size: 12px; color: var(--text-secondary); line-height: 1.6;
+}
+/* An author `display` beats the UA stylesheet's `[hidden] { display: none }`, so
+ * setting el.hidden on a flex box leaves an empty coloured bar sitting there.
+ * Every element in this file that is both flexed and toggled needs this. */
+.acct-note[hidden] { display: none; }
+.acct-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.acct-table th {
+  text-align: left; font: 500 10px var(--mono); letter-spacing: .1em; text-transform: uppercase;
+  color: var(--text-faint-2); padding: 7px 8px; border-bottom: 1px solid var(--border);
+  position: sticky; top: 0; background: var(--bg); z-index: 1;
+}
+.acct-table td { padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.acct-table tr:hover td { background: var(--bg-subtle); }
+.acct-table .who { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.acct-table .who .av {
+  width: 32px; height: 32px; border-radius: 50%; background: var(--skeleton); flex: 0 0 auto; overflow: hidden;
+}
+.acct-table .who .av img { width: 100%; height: 100%; object-fit: cover; }
+.acct-table .who b { font-size: 12.5px; font-weight: 600; display: block; }
+.acct-table .who small { font: 11px var(--mono); color: var(--text-subtle); }
+.acct-table .mono { font: 11.5px var(--mono); color: var(--text-subtle); }
+.acct-table .row-act { display: flex; gap: 5px; justify-content: flex-end; }
+
+/* The Chrome profile chip: which browser window to go and fix. The colour is
+ * derived from the install id, so the same profile keeps the same colour across
+ * restarts without anything being stored. */
+.prof-chip {
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  font: 11px var(--mono); padding: 3px 9px; border-radius: 6px;
+  border: 1px solid var(--border); background: var(--bg-subtle); color: var(--text-secondary);
+}
+.prof-chip .sq { width: 11px; height: 11px; border-radius: 3px; flex: 0 0 auto; }
+.prof-chip.off { opacity: .55; }
+
+.acct-badge {
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  font-size: 11px; padding: 2px 8px; border-radius: 20px; border: 1px solid var(--border);
+}
+.acct-badge .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+.acct-badge.ok { color: var(--success); border-color: color-mix(in srgb, var(--success) 40%, transparent); }
+.acct-badge.ok .dot { background: var(--success); }
+.acct-badge.bad { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
+.acct-badge.bad .dot { background: var(--danger); }
 
 /* ───────────────────────────────────────────────── modal (video preview) */
 .backdrop {
@@ -1142,3 +1253,222 @@ h1, h2, h3, p { margin: 0; }
 /* Paired actions inside a space-between footer. Without the wrapper the two start
    buttons land at opposite ends of the row, which reads as two unrelated things. */
 .foot-actions { display: flex; gap: 8px; align-items: center; }
+
+/* ── Post Video: the device grid ────────────────────────────────────────────
+ * Handoff screen 5. The cards are the page, not a decoration on it: with 50
+ * phones a table of 50 rows is a scroll, while auto-fill cards fill the width
+ * and the whole rack is visible at once.
+ *
+ * Cards are SELECTABLE here, which the handoff's mock is not — it distributes
+ * clips from another screen. GenClip has no allocation step, so choosing which
+ * phones a batch goes to has to happen somewhere, and doing it by clicking the
+ * phone is better than a second list of the same names in a dropdown. */
+.dev-grid {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-top: 12px;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+  grid-auto-rows: max-content; gap: 10px;
+}
+.devcard {
+  padding: 10px 11px; border: 1px solid var(--border); border-radius: 9px;
+  background: var(--bg); display: flex; flex-direction: column; gap: 7px;
+  text-align: left; cursor: pointer; min-width: 0;
+}
+.devcard:hover { border-color: #c4cad3; }
+.devcard.on { border-color: var(--accent); background: var(--accent-bg-hover); }
+/* Not selectable, and it has to look it before the click rather than after. */
+.devcard.dead { cursor: not-allowed; opacity: .58; }
+.devcard.dead:hover { border-color: var(--border); }
+.devcard .top { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.devcard .top i {
+  width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; background: var(--text-faint-2);
+}
+.devcard.s-ok .top i { background: var(--success); }
+.devcard.s-busy .top i { background: var(--accent); }
+.devcard.s-bad .top i { background: var(--danger); }
+.devcard .top b {
+  font-size: 12.5px; font-weight: 500; min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.devcard .top small { margin-left: auto; font: 10.5px var(--mono); color: var(--text-faint-2); }
+.devcard .sn {
+  font: 10.5px var(--mono); color: var(--text-faint);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.devcard .row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.devcard .row span { font-size: 11.5px; color: var(--text-faint); }
+.devcard.s-ok .row span { color: var(--success); }
+.devcard.s-busy .row span { color: var(--accent); }
+.devcard.s-bad .row span { color: var(--danger); }
+.devcard .row small { font: 11px var(--mono); color: var(--text-faint); }
+.devcard .bar { height: 3px; }
+.devcard.s-busy .bar b { background: var(--accent); }
+.devcard.s-bad .bar b { background: var(--danger); }
+
+.rail-form { padding: 14px 0; display: flex; flex-direction: column; gap: 11px; }
+.rail-form select, .rail-form textarea, .rail-form input { font-size: 12.5px; }
+.rail-form select { height: 32px; }
+.rail-form textarea { resize: none; line-height: 1.55; }
+.btn-pair { display: flex; gap: 8px; }
+.btn-pair .btn { flex: 1; }
+
+/* Queue rows in the rail: name over device·time, status on the right. No table —
+ * at 320px a table header costs a column of width and says nothing new. */
+.pq-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--border-faint);
+}
+.pq-row > span:first-child { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.pq-row strong {
+  font-size: 12.5px; font-weight: 500;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.pq-row small { font: 11px var(--mono); color: var(--text-faint); }
+.pq-state {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 11.5px; white-space: nowrap; color: var(--text-faint);
+}
+.pq-state i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.pq-state.ok { color: var(--success); }
+.pq-state.busy { color: var(--accent); }
+.pq-state.bad { color: var(--danger-text); }
+.pq-state.wait { color: var(--purple); }
+.pq-row .btn { margin-left: 8px; }
+.pq-note { grid-column: 1 / -1; font-size: 11.5px; color: var(--text-subtle); line-height: 1.55; }
+
+/* ── จัดการ ADB ─────────────────────────────────────────────────────────────
+ * Handoff screen 7, column widths included. Rank and name are inputs in the row
+ * because renaming 50 phones through a dialog each is the thing that makes an
+ * operator stop naming them at all. */
+.dev-tools {
+  flex: 0 0 auto; display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto;
+  align-items: center; gap: 10px; padding-bottom: 12px;
+}
+.dev-tools .intake-box { max-width: 260px; height: 32px; }
+.dev-row {
+  display: grid;
+  grid-template-columns: 24px 56px minmax(150px, 1.3fr) minmax(110px, 1fr) 78px 112px 96px 106px;
+  align-items: center; gap: 12px; padding: 0 6px;
+}
+.dev-head {
+  flex: 0 0 auto; height: 32px; border-bottom: 1px solid var(--border);
+  font-size: 11.5px; font-weight: 500; color: var(--text-subtle);
+}
+#devList .dev-row { min-height: 46px; border-bottom: 1px solid var(--border-faint); }
+#devList .dev-row:hover { background: var(--bg-subtle); }
+/* The row being dragged, and the gap it would land in. Without the second one a
+ * drag over a long list gives no clue where the drop goes. */
+#devList .dev-row.dragging { opacity: .4; }
+#devList .dev-row.over { box-shadow: inset 0 2px 0 0 var(--accent); }
+.dev-grip { display: grid; place-items: center; color: #c4cad3; cursor: grab; }
+.dev-grip:active { cursor: grabbing; }
+.dev-row input {
+  height: 28px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg); padding: 0 9px; font-size: 12.5px; outline: none; min-width: 0;
+}
+.dev-row input:focus { border-color: var(--accent); }
+.dev-row input.rank { width: 44px; padding: 0 7px; font: 12px var(--mono); text-align: center; }
+.dev-row input.acct { font-size: 12px; color: var(--accent); }
+.dev-row .sn { font: 11.5px var(--mono); color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dev-row .model { font-size: 12px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dev-row .acts { display: flex; gap: 6px; justify-content: flex-end; }
+.dev-row .acts .btn-icon { width: 26px; height: 26px; }
+.dev-foot {
+  flex: 0 0 auto; height: 38px; display: flex; align-items: center; justify-content: space-between;
+  border-top: 1px solid var(--border); font: 11.5px var(--mono); color: var(--text-faint);
+}
+.bulk-grid { padding: 14px 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.bulk-grid .btn { height: 32px; }
+.bulk-grid .btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+
+.adblog { margin-top: 10px; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+/* 58px, not the handoff's 46px: its mock shows `13:42` and this log shows
+   HH:MM:SS, which needs 55px at 11.5px mono and was overlapping the message. */
+.adblog .r { display: grid; grid-template-columns: 58px minmax(0, 1fr); gap: 8px; }
+.adblog .r span:first-child { color: var(--text-faint-2); }
+.adblog .r span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.adblog .warn { color: var(--warning); }
+.adblog .error { color: var(--danger-text); }
+
+/* Manage Video grew a platform switcher above the header. */
+.acct-page-5 { grid-template-rows: auto auto auto minmax(0, 1fr) auto; }
+
+/* ── Set VDO Device ─────────────────────────────────────────────────────────
+ * The spread rule on top, the fleet under it. Same row grammar as จัดการ ADB —
+ * an operator moving between the two pages is looking at the same phones in the
+ * same order, and a second table shape would make them re-read it. */
+.sd-page {
+  height: 100%; display: grid;
+  grid-template-rows: auto auto auto auto minmax(0, 1fr) auto; gap: 8px;
+}
+.sd-bar {
+  display: grid; grid-template-columns: 150px 130px 150px minmax(0, 1fr) 150px auto;
+  gap: 14px; align-items: end; padding-bottom: 12px; border-bottom: 1px solid var(--border);
+}
+.sd-pool { font-size: 22px; font-weight: 600; line-height: 34px; }
+.sd-go { height: 34px; padding: 0 18px; font-size: 13px; }
+
+.sd-row {
+  display: grid;
+  grid-template-columns: 28px 44px minmax(120px, 1.1fr) minmax(100px, 1fr) 92px 74px 108px 62px minmax(110px, 1.1fr) 78px;
+  align-items: center; gap: 12px; padding: 0 6px;
+}
+.sd-head {
+  height: 32px; border-bottom: 1px solid var(--border);
+  font-size: 11.5px; font-weight: 500; color: var(--text-subtle);
+}
+#sdList .sd-row { min-height: 46px; border-bottom: 1px solid var(--border-faint); }
+#sdList .sd-row:hover { background: var(--bg-subtle); }
+/* A phone that is not taking part is still listed — hiding it reads as "the page
+ * forgot this one" — but it must not look like it is about to receive work. */
+#sdList .sd-row.out { opacity: .55; }
+.sd-row .rank { font: 12px var(--mono); color: var(--text-faint); }
+.sd-row .nm { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sd-row .sn { font: 11.5px var(--mono); color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sd-row .num { font: 12.5px var(--mono); color: var(--text-muted); }
+.sd-row .free { font: 11.5px var(--mono); color: var(--text-faint); }
+.sd-row .quota { display: flex; align-items: center; gap: 5px; }
+.sd-row .quota input {
+  width: 40px; height: 26px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg); text-align: center; font: 12.5px var(--mono);
+  color: var(--text); outline: none; min-width: 0;
+}
+.sd-row .quota input:focus { border-color: var(--accent); }
+.sd-row .quota .btn-icon { width: 24px; height: 24px; }
+.sd-row .add { font: 12.5px var(--mono); color: var(--text-faint); }
+.sd-row .add.on { color: var(--accent); font-weight: 600; }
+.sd-row .bar { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.sd-row .bar i {
+  flex: 1; height: 5px; border-radius: 99px; background: var(--track); overflow: hidden;
+}
+.sd-row .bar i b { display: block; height: 100%; background: var(--accent); }
+/* Already at quota: the bar is full and nothing more is coming, which is a
+ * finished state rather than a warning. */
+.sd-row .bar i b.full { background: var(--success); }
+.sd-row .bar small { font: 11px var(--mono); color: var(--text-faint); white-space: nowrap; }
+
+.flow-prompt-section {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 13px; border: 1px solid var(--border); border-radius: 9px;
+}
+.flow-prompt-section > strong { font-size: 14px; }
+.flow-prompt-section > .hint { margin: 0; line-height: 1.55; }
+#imagePromptSets, #videoPromptSets, #sceneVideoPromptEditor {
+  display: flex; flex-direction: column; gap: 12px;
+}
+.flow-prompt-field {
+  display: flex; flex-direction: column; gap: 7px;
+  padding: 11px; border: 1px solid var(--border); border-radius: 8px;
+}
+.flow-prompt-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.flow-prompt-head strong { margin-right: auto; font-size: 12px; }
+.flow-prompt-state {
+  padding: 3px 8px; border-radius: 999px; font-size: 11px;
+  color: var(--success); background: color-mix(in srgb, var(--success) 12%, transparent);
+}
+.flow-prompt-state[data-state="custom"] {
+  color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.flow-prompt-state[data-state="omitted"] {
+  color: #a96a05; background: #fff1cf;
+}
+.flow-prompt-field textarea { width: 100%; box-sizing: border-box; line-height: 1.5; }

@@ -82,13 +82,32 @@ async function post(path, body) {
   return res.json();
 }
 
-/** Block until the bridge hands over a command, or resolve null when it times out. */
-export async function pollCommand() {
+/**
+ * Block until the bridge hands over a command, or resolve null when it times out.
+ *
+ * `channel`/`installId` address one lane. This extension holds TWO polls at once —
+ * "main" for Shopee and Flow, "tiktok" for the TikTok work — because the bridge
+ * queues them separately and a single poll would only ever drain one of them.
+ */
+export async function pollCommand(channel = "", installId = "") {
   if (!basePort) throw new Error("bridge not connected");
-  const res = await fetch(`${baseUrl()}/ext/poll`);
+  const qs = channel ? `?channel=${channel}&install=${encodeURIComponent(installId)}` : "";
+  const res = await fetch(`${baseUrl()}/ext/poll${qs}`);
   if (!res.ok) throw new Error(`poll -> HTTP ${res.status}`);
   const body = await res.json();
   return body.command || null;
+}
+
+/** Say hello on a second channel, reusing the port already discovered. Used to
+ *  register this Chrome profile as a TikTok profile as well as the Shopee one. */
+export async function helloOn(channel, payload) {
+  if (!basePort) throw new Error("bridge not connected");
+  const res = await fetch(`${baseUrl()}/ext/hello`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...payload, channel }),
+  });
+  return res.ok;
 }
 
 export function sendResult(id, result) {

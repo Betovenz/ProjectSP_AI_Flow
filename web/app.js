@@ -1,4 +1,4 @@
-﻿// GenClip Studio web UI.
+// GenClip Studio web UI.
 //
 // One SSE stream carries the whole bridge state; every render below is a pure
 // function of that snapshot, so there is no client-side state to drift. The only
@@ -12,7 +12,12 @@ import {
   DIRECTION_FIELDS, isCustomValue, customValueText, CUSTOM_PREFIX,
   MAX_CUSTOM_DIRECTION_LEN, modelSeconds, videoModel,
 } from "../shared/catalog.mjs";
-import { directionOptions } from "../shared/prompt.mjs";
+import {
+  directionOptions, PROMPT_OMITTED, promptSetsFrom, DEFAULT_MANDATORY_PROMPT,
+  defaultTextRulesPrompt, defaultSpeechRulesPrompt,
+  defaultImageStylePrompt, defaultImageTextPrompt, defaultImageMandatoryPrompt,
+  defaultSceneVideoInstruction,
+} from "../shared/prompt.mjs";
 
 const $ = (id) => document.getElementById(id);
 
@@ -24,24 +29,58 @@ const ICONS = {
   merge: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4.5" width="6.5" height="5.5" rx="1.5"></rect><rect x="3" y="14" width="6.5" height="5.5" rx="1.5"></rect><path d="M9.5 7.2h4.3v9.6H9.5M13.8 12h7.2"></path></svg>',
   post: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="6.5" y="2.8" width="11" height="18.4" rx="2.6"></rect><path d="M10.5 9.6l4.6 2.4-4.6 2.4z"></path></svg>',
   manage: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3.5" y="4.5" width="17" height="4" rx="1.4"></rect><rect x="3.5" y="10" width="17" height="4" rx="1.4"></rect><rect x="3.5" y="15.5" width="17" height="4" rx="1.4"></rect></svg>',
+  // One source fanning out to three, which is exactly what Set VDO Device does
+  // to the clip pool.
+  spread: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2.6" y="9.6" width="5.4" height="4.8" rx="1.4"></rect><path d="M8 12h3.6M11.6 5.4v13.2M11.6 5.4h3.4M11.6 12h3.4M11.6 18.6h3.4"></path><rect x="15" y="3.4" width="6.4" height="4" rx="1.3"></rect><rect x="15" y="10" width="6.4" height="4" rx="1.3"></rect><rect x="15" y="16.6" width="6.4" height="4" rx="1.3"></rect></svg>',
   adb: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3.5" y="7" width="17" height="10" rx="2.6"></rect><circle cx="8.5" cy="12" r="1.5"></circle><path d="M12.5 12h5"></path></svg>',
   gear: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3.2"></circle><path d="M12 3.5v3M12 17.5v3M3.5 12h3M17.5 12h3M6 6l2.1 2.1M15.9 15.9L18 18M18 6l-2.1 2.1M8.1 15.9L6 18"></path></svg>',
   clips: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20.5 8.5v9.4a2.1 2.1 0 0 1-2.1 2.1H5.6a2.1 2.1 0 0 1-2.1-2.1V8.5z"></path><path d="M3.5 8.5l2.2-4.4 13.1 1.5-1.3 2.9M8.6 8.2L7 4.6M13.4 8.7l-1.6-3.6"></path><path d="M12 11.4v5.4M9.3 14.1h5.4"></path></svg>',
+  // A shopping bag: the showcase IS the operator's own product bag on TikTok Shop.
+  showcase: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4.6 7.5h14.8l-1.2 12.2a1.8 1.8 0 0 1-1.8 1.6H7.6a1.8 1.8 0 0 1-1.8-1.6z"></path><path d="M8.8 10V6.4a3.2 3.2 0 0 1 6.4 0V10"></path></svg>',
+  // A music note, the mark everyone reads as TikTok.
+  tiktok: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9.4 13.2a3.3 3.3 0 1 0 3.3 3.3V3.4c.5 2.2 2.2 3.8 4.4 4"></path></svg>',
+  // A person in a circle: one account, not one device.
+  account: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8.6" r="3.6"></circle><path d="M4.8 20.2a7.4 7.4 0 0 1 14.4 0"></path></svg>',
+  // A globe: the same TikTok, reached through the browser instead of a phone.
+  web: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"></circle><path d="M3.5 12h17M12 3.5c2.2 2.3 3.4 5.3 3.4 8.5S14.2 18.2 12 20.5c-2.2-2.3-3.4-5.3-3.4-8.5S9.8 5.8 12 3.5z"></path></svg>',
 };
 
 const PAGES = [
   // Order here is the order they appear inside their group.
   { key: "product", label: "หาสินค้า", icon: "search", title: "หาสินค้า", sub: "ค้นหาหรือวางลิงค์สินค้า แล้วส่งเข้าคิวเจนได้เลย" },
+  { key: "showcase", label: "ดึงสินค้า Showcase", icon: "showcase", title: "ดึงสินค้า Showcase", sub: "ดึงสินค้าที่อยู่ใน showcase ของบัญชี TikTok Shop มาเป็นแหล่งสินค้าอีกทาง" },
   { key: "dashboard", label: "Jobs Queue", icon: "manage", title: "Jobs Queue", sub: "ภาพรวมสถานะการเจนภาพและวิดีโอทั้งระบบ" },
   { key: "prompt", label: "Setting Prompt", icon: "prompt", title: "Setting Prompt", sub: "ตั้งค่าชุด prompt สำหรับสร้างบทและภาพต่อฉาก" },
 
   { key: "clips", label: "ดึงคลิปรีวิว", icon: "clips", title: "ดึงคลิปรีวิวจาก Shopee", sub: "ดึงวิดีโอรีวิวของผู้ซื้อจากคอมเมนต์สินค้า เก็บไว้เป็นคลังคลิป" },
   { key: "merge", label: "Merge Clip", icon: "merge", title: "Merge Clip อัตโนมัติ", sub: "รวมคลิปที่เจนเสร็จเป็นวิดีโอพร้อมโพสต์" },
 
-  { key: "manage", label: "Manage Video", icon: "dash", title: "Manage Video", sub: "ดูผลลัพธ์วิดีโอจากทั้ง VDO AI และ VDO Mix-Review" },
+  { key: "manage", label: "Manage Video", icon: "dash", title: "Manage Video", sub: "วิดีโอที่เจนเสร็จทั้งหมดในโฟลเดอร์ video-final — ดู ลบ และเช็คว่าโพสต์ไปที่ไหนแล้ว" },
 
-  { key: "post", label: "Post Video", icon: "post", title: "Post Video", sub: "จัดการงานโพสต์อัตโนมัติไปยังเครื่อง ADB ที่เชื่อมต่อ" },
-  { key: "adb", label: "Manage Device", icon: "adb", title: "Manage Device", sub: "ตั้งชื่อเครื่อง จัดอันดับ และตรวจสอบสถานะการเชื่อมต่อ" },
+  // Three posting pages, not one page with a target dropdown: they share almost
+  // nothing below the surface. Two drive a real phone over ADB but tap different
+  // apps with different resource ids, and the third never touches a phone at all
+  // — it drives tiktok.com in the operator's own Chrome through the extension.
+  // A single page would have had to hide two thirds of itself at all times.
+  //
+  // `label` is the sidebar; `title` is the page header. They differ here on
+  // purpose: the group header already reads "Post Video", so repeating it in
+  // every child spent the 94px the sidebar has at MIN_WIDTH on a word the
+  // operator had already read — and clipped the three names at exactly the word
+  // that tells them apart ("Post Video Sho...", "Post Video Tik...").
+  { key: "postShopee", label: "Shopee", icon: "post", title: "Post Video Shopee", sub: "โพสต์วิดีโอขึ้น Shopee Video ผ่านเครื่อง ADB ที่เชื่อมต่อ" },
+  { key: "postTiktok", label: "Tiktok", icon: "tiktok", title: "Post Video Tiktok", sub: "โพสต์วิดีโอขึ้นแอป TikTok บนเครื่อง ADB พร้อมปักตะกร้าสินค้า" },
+  { key: "postWeb", label: "Tiktok Web", icon: "web", title: "Post Tiktok Web", sub: "โพสต์ผ่าน tiktok.com ในเบราว์เซอร์ ไม่ต้องใช้เครื่องมือถือ" },
+  // Sits next to Manage Device on purpose: that page says which phones exist and
+  // what order they are in, this one says how much work each of them takes. The
+  // rank column here is the order that page set.
+  { key: "setDevice", label: "Set VDO Device", icon: "spread", title: "Set VDO Device", sub: "กำหนดจำนวนวิดีโอที่จะโยนเข้าแต่ละเครื่อง แล้วกระจายงานให้ทั้งฟลีตทีเดียว" },
+  { key: "adb", label: "Manage Device", icon: "adb", title: "Manage Device", sub: "เครื่อง Android ที่ต่อผ่าน ADB — ตั้งชื่อ ทดสอบ และสั่งหยุดรับงานรายเครื่อง" },
+  // Split from Manage Device on purpose. ref8 keys everything off one `channels`
+  // row that is BOTH the account and the udid, so one phone can only ever hold one
+  // account and an account cannot move to a spare phone without editing the row
+  // that the queue is pointing at. Two pages keep the two things separable.
+  { key: "tiktokAccount", label: "Tiktok Account", icon: "account", title: "Manage Tiktok Account", sub: "บัญชี TikTok ทั้งหมดที่สแกนได้ แยกตามโปรไฟล์ Chrome ที่พบมัน" },
 
   { key: "settings", label: "ตั้งค่า", icon: "gear", title: "ตั้งค่า", sub: "API key, สถานะระบบ และที่เก็บไฟล์" },
 ];
@@ -59,7 +98,15 @@ const STATUS_META = {
 // cost anything. A free-text number can: every scene is a full image+video
 // generation, so "50" instead of "5" is ten times the credits and the wait. 50 is
 // far past any real use and still bounds the damage.
-const MAX_SCENES = 50;
+const MAX_SCENES = 10;
+/** How many scenes the CURRENT mode allows. Extended chains are capped by Flow —
+ *  one clip can be extended twice — so the box has to move with the mode rather
+ *  than letting someone set 8 scenes and discover the cap at submit time. */
+function sceneCap() {
+  return draft?.sceneMode === "extended"
+    ? (state?.catalog?.maxExtendedScenes || 3)
+    : MAX_SCENES;
+}
 
 const QUEUE_FILTERS = [
   ["all", "ทั้งหมด"], ["running", "กำลังทำ"], ["queued", "รอคิว"], ["failed", "ล้มเหลว"], ["done", "เสร็จ"],
@@ -72,12 +119,16 @@ const QUEUE_FILTERS = [
  * no header.
  */
 const NAV_GROUPS = [
-  // Loose and first: หาสินค้า is where both VDO AI and VDO Mix-Review get their
-  // products, so it sits above the pair rather than inside either one.
-  { id: "find", label: "", items: ["product"] },
+  // Loose and first: the two product SOURCES. Both VDO AI and VDO Mix-Review draw
+  // from whatever these two put in the store, so they sit above the pair rather
+  // than inside either one.
+  { id: "find", label: "", items: ["product", "showcase"] },
   { id: "ai", label: "VDO AI", items: ["dashboard", "prompt"] },
   { id: "mix", label: "VDO Mix-Review", items: ["clips", "merge"] },
-  { id: "post", label: "Post Shopee", items: ["post", "adb"] },
+  // Was "Post Shopee" holding one page. Shopee is now one destination of three,
+  // so the group is named for the job and Manage Device stays with it — every
+  // page here except the web one needs a phone off that list.
+  { id: "post", label: "Post Video", items: ["postShopee", "postTiktok", "postWeb", "setDevice", "adb", "tiktokAccount"] },
   // Manage Video spans both production paths, so it sits outside them; ตั้งค่า
   // belongs to none of them at all.
   { id: "loose", label: "", items: ["manage", "settings"] },
@@ -124,6 +175,23 @@ const view = {
   pages: {},             // per-list page number, keyed by pager id (view.page is the NAV page)
   pagerTotals: {},       // what the SERVER holds, when it sent less than that
   picked: new Set(),     // ids ticked in whichever list is showing
+  // ดึงสินค้า Showcase page. The product array is NOT in the SSE snapshot (a
+  // showcase runs to thousands of rows and the snapshot ships on every state
+  // change), so the page fetches it once per channel and keeps it here.
+  showcase: { accountId: "", products: [], loading: false, never: true },
+  showcasePicked: new Set(),
+  acctLastScan: null,    // what the last profile scan did, for the duplicate note
+  library: { videos: [], loadedAt: 0 },   // fetched on demand, not in the snapshot
+  libFilter: "all",
+  // Which platform the Manage VDO page is about. "ยังไม่โพสต์" is a different set
+  // of files for Shopee than for TikTok, so the filter is meaningless without it.
+  libDest: "shopee",
+  libPicked: new Set(),
+  devSearch: "",         // จัดการ ADB search box
+  // Phones ticked on each phone-posting page. Per page, not shared: the two
+  // queues are independent and carrying a Shopee selection into the TikTok page
+  // would send a batch to phones the operator picked for something else.
+  phonePicked: { postShopee: new Set(), postTiktok: new Set() },
 };
 
 /** The whole bridge snapshot. Replaced wholesale on every SSE `state` event. */
@@ -140,6 +208,13 @@ function esc(s) {
   ));
 }
 
+// Which shop a job's product came from. "SP" and "TTK" are the same two tokens
+// the media folders are named with (video-final-SP / video-final-TTK), so what
+// the operator reads in the queue is what they will find on disk.
+function srcTag(source) {
+  const ttk = String(source || "").toUpperCase() === "TTK";
+  return `<span class="src-tag${ttk ? " ttk" : ""}" title="${ttk ? "สินค้าจาก TikTok Showcase" : "สินค้าจาก Shopee"}">${ttk ? "TTK" : "SP"}</span>`;
+}
 function clock(ts) {
   const d = new Date(ts || Date.now());
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
@@ -359,6 +434,18 @@ function goto(key) {
   // next state push happened to repaint it.
   if (key === "merge") renderMerge();
   if (key === "clips") renderClips();
+  if (key === "showcase") loadShowcaseItems();   // renders once the items are in
+  if (key === "tiktokAccount") renderTiktokAccounts();
+  if (key === "adb") renderDevices();
+  // The plan is a round trip (it reads the library off disk and can ask every
+  // phone for its free space), so it is fetched on arrival rather than ridden
+  // along on the state push.
+  if (key === "setDevice") refreshSpread();
+  if (key === "manage") loadLibrary();   // renders once the rows are in
+  // The post pages pick their video from the library, so it has to be loaded
+  // before the form can offer anything.
+  if (POST_PAGES[key]) loadLibrary().then(() => renderPostPage(key));
+  if (PHONE_POST[key]) loadLibrary().then(() => renderPhonePost(key));
 }
 
 function renderHead() {
@@ -519,6 +606,40 @@ function renderShell() {
   $("statVersion").textContent = `v${state?.version || "0.0.0"}`;
 }
 
+// ───────────────────────────────────────────────────────── แคปชั่นโพสต์
+// The caption is typed on TWO pages — Jobs Queue and Merge Clip — and lands in
+// the same place from both: the order's connect log, which is what the phone
+// reads when it fills Shopee's post form. Everything about the field is shared
+// here so the two boxes cannot drift apart.
+//
+// 150 is measured, not guessed: Shopee's own counter on the real posting form
+// read 146/150 for a 146-character Thai caption, and text past the limit is cut
+// by Shopee without saying so. The server cuts to the same number
+// (cleanCaption in server/media-store.mjs) — this is the copy the operator sees,
+// not the authority.
+const CAPTION_MAX = 150;
+
+/** The "has a caption" marker on a queue row. Deliberately tiny: the point is to
+ *  see at a glance which orders will post with words and which will not. */
+function captionTag(caption) {
+  return caption ? ` · <b title="${esc(caption)}">✎ แคปชั่น</b>` : "";
+}
+
+/** Live "n/150" under a caption box. Counted by CODE POINT, matching the way the
+ *  server cuts it — `.length` counts one emoji as two and would tell the operator
+ *  they are over when they are not. */
+function wireCaptionCount(inputId, countId) {
+  const box = $(inputId);
+  const out = $(countId);
+  const paint = () => {
+    const n = [...box.value].length;
+    out.textContent = `${n}/${CAPTION_MAX}`;
+    out.classList.toggle("bad", n >= CAPTION_MAX);
+  };
+  box.addEventListener("input", paint);
+  paint();
+}
+
 // ───────────────────────────────────────────────────────── dashboard
 /** Where a running job is in the pipeline, and roughly how far. There is no
  *  progress number from Flow — a generation is opaque until it finishes — so this
@@ -531,9 +652,17 @@ function pipelineOf(job) {
   if (job.status === "failed") return { text: job.error ? job.error.slice(0, 90) : "ล้มเหลว", pct: 100, color: "var(--danger)" };
   if (job.status === "cancelled") return { text: "ยกเลิกแล้ว", pct: 100, color: "var(--text-faint)" };
   if (job.status === "queued") return { text: `รอคิว · ${total} ฉาก`, pct: 0, color: "var(--purple)" };
-  const step = job.startImageMediaId || job.imageUrl ? "สร้างวิดีโอ" : "สร้างภาพเฟรมแรก";
+  // Three steps now, not two. The character sheet runs before any scene image, so
+  // without its own label a job with a character sat on "สร้างภาพเฟรมแรก" through a
+  // generation that was not the first frame at all.
+  const wantsCharacter = job.characterMode === "same";
+  const step = job.startImageMediaId || job.imageUrl ? "สร้างวิดีโอ"
+    : wantsCharacter && !job.characterImageUrl ? "สร้างตัวละคร"
+      : "สร้างภาพเฟรมแรก";
   return {
-    text: `${step} · ฉาก ${Math.min(doneScenes + 1, total)}/${total}`,
+    // No scene counter on the character step — it belongs to no scene, and
+    // "สร้างตัวละคร · ฉาก 1/3" reads as if scene 1 were already under way.
+    text: step === "สร้างตัวละคร" ? step : `${step} · ฉาก ${Math.min(doneScenes + 1, total)}/${total}`,
     pct: Math.round((doneScenes / total) * 100) || 6,
     color: "var(--accent)",
   };
@@ -557,10 +686,16 @@ function renderQueueFilters() {
   }
 }
 
-function renderQueue() {
-  renderQueueFilters();
+/**
+ * The jobs the queue table is showing right now — filter pill plus search box.
+ *
+ * Its own function because the caption button acts on exactly this set: "ใส่ให้
+ * งานที่แสดงอยู่" has to mean the rows on screen, and a second copy of the filter
+ * would drift from this one the first time either is changed.
+ */
+function queueRows() {
   const needle = view.queueSearch.trim().toLowerCase();
-  const rows = (state?.jobs || []).filter((j) => {
+  return (state?.jobs || []).filter((j) => {
     if (view.queueFilter !== "all" && j.status !== view.queueFilter) return false;
     if (!needle) return true;
     return `${j.title} ${j.orderNumber} ${j.videoModel} ${j.presetName || ""}`.toLowerCase().includes(needle);
@@ -568,6 +703,11 @@ function renderQueue() {
   // claims from the far end, so the unsorted list ran bottom-to-top: row 01 was
   // the last job to start. Whatever is at the top here is what goes next.
   }).sort((x, y) => (x.createdAt || 0) - (y.createdAt || 0));
+}
+
+function renderQueue() {
+  renderQueueFilters();
+  const rows = queueRows();
 
   const body = $("queueBody");
   if (!rows.length) {
@@ -592,8 +732,9 @@ function renderQueue() {
         <span class="no">${String(i + 1).padStart(2, "0")}</span>
         <span class="project">
           <strong>${esc(j.orderNumber || j.id)}</strong>
-          <small>${esc(j.title)} · ${j.sceneCount || 1} ฉาก</small>
+          <small>${esc(j.title)} · ${j.sceneCount || 1} ฉาก${captionTag(j.postCaption)}</small>
         </span>
+        ${srcTag(j.source)}
         <span class="model" title="${esc(j.videoModel)}">${esc(model?.label || j.videoModel)}</span>
         <span class="pipeline">
           <small title="${esc(pipe.text)}">${esc(pipe.text)}</small>
@@ -1402,6 +1543,1697 @@ async function testAiProvider(id) {
   }
 }
 
+// ─────────────────────────────────────────────────── ดึงสินค้า Showcase
+// One channel at a time, chosen in the rail. A "ช่อง" is a TikTok account whose
+// session the app has stored, because one Chrome profile is signed into one
+// account and pulling channel B while Chrome sits on channel A means replaying
+// B's cookies from the bridge (server/tiktok.mjs). Same split ref8 uses.
+
+/** The channel rows, newest-bound first. Never carries cookies — the bridge
+ *  strips them before the snapshot (store.publicTiktokAccounts). */
+function showcaseChannels() {
+  return state?.tiktok?.accounts || [];
+}
+
+function showcaseActiveId() {
+  return state?.tiktok?.activeAccountId || "";
+}
+
+/**
+ * Fetch the product array for a channel, once.
+ *
+ * Guarded on `view.showcase.accountId` rather than fired from render: renderShowcase
+ * runs on every state push, and a fetch per push would hammer the bridge with a
+ * few-thousand-row response every time a queue job ticked.
+ */
+async function loadShowcaseItems(force = false) {
+  const id = showcaseActiveId();
+  if (!id) {
+    view.showcase = { accountId: "", products: [], loading: false, never: true };
+    return;
+  }
+  if (!force && view.showcase.accountId === id && !view.showcase.never) return;
+  view.showcase.loading = true;
+  renderShowcase();
+  try {
+    const got = await api("/api/tiktok/showcase/items", { method: "POST", body: { accountId: id } });
+    view.showcase = {
+      accountId: id,
+      products: got.products || [],
+      loading: false,
+      never: Boolean(got.never),
+    };
+  } catch (err) {
+    view.showcase = { accountId: id, products: [], loading: false, never: true };
+    toast(err.message, true);
+  }
+  // Ticks belong to the channel they were made in — carrying them across would
+  // send products the operator never looked at.
+  view.showcasePicked.clear();
+  renderShowcase();
+}
+
+/** `available` is set by the pull (in stock AND taggable). Older stored pulls
+ *  predate the flag, so fall back to deriving it rather than showing every row as
+ *  out of stock after an upgrade. */
+const showcaseAvailable = (p) =>
+  (p.available !== undefined ? p.available : (p.canAdd !== false && (p.stock === null || p.stock > 0)));
+
+function showcaseVisible() {
+  const list = view.showcase.products || [];
+  return $("showcaseHideOos")?.checked ? list.filter(showcaseAvailable) : list;
+}
+
+function renderShowcase() {
+  if (!$("showcaseList")) return;
+  const channels = showcaseChannels();
+  const activeId = showcaseActiveId();
+  // A state push can move the active channel from under us — a bind, a delete,
+  // or another window. Re-sync rather than keep drawing the previous channel's
+  // products under the new channel's name. Guarded on `loading` so the load's own
+  // render cannot re-enter this.
+  if (view.page === "showcase" && !view.showcase.loading && view.showcase.accountId !== activeId) {
+    loadShowcaseItems(true);
+    return;
+  }
+  const active = channels.find((c) => c.id === activeId) || null;
+
+  // ── rail: the channel picker ──
+  const sel = $("showcaseChannel");
+  sel.innerHTML = channels.length
+    ? channels.map((c) => {
+      const dead = !c.hasSession;
+      return `<option value="${esc(c.id)}" ${c.id === activeId ? "selected" : ""}>`
+        + `${esc(c.name || c.id)}${c.username ? ` (@${esc(c.username)})` : ""}${dead ? " — session หมดอายุ" : ""}</option>`;
+    }).join("")
+    : `<option value="">ยังไม่ได้เพิ่มช่อง</option>`;
+  sel.disabled = !channels.length;
+
+  const dead = channels.filter((c) => !c.hasSession).length;
+  $("showcaseChannelHint").textContent = channels.length
+    ? `มี ${channels.length} ช่องที่ผูกไว้${dead ? ` · ${dead} ช่อง session หมดอายุ` : ""}`
+    : 'ล็อกอิน TikTok ใน Chrome แล้วกด "เพิ่มช่อง"';
+
+  const online = state?.tiktok?.online;
+  $("showcaseAddChannel").disabled = !online;
+  $("showcaseAddChannel").title = online ? "" : "ต้องติดตั้ง extension GenClip TikTok ก่อน";
+  $("showcasePull").disabled = !active || !active.hasSession;
+  $("showcaseDeleteChannel").disabled = !active;
+
+  // ── rail: the last pull's numbers ──
+  const pull = state?.tiktok?.showcase;
+  const forThis = pull && pull.accountId === activeId ? pull : null;
+  $("showcaseStats").innerHTML = forThis
+    ? `<div><small>ทั้งหมด</small><strong>${forThis.total}</strong></div>`
+      + `<div><small>พร้อมขาย</small><strong>${forThis.available}</strong></div>`
+      + `<div><small>หมดสต๊อก</small><strong>${forThis.outOfStock}</strong></div>`
+    : `<div><small>ยังไม่ได้ดึง</small><strong>—</strong></div>`;
+
+  // ── list ──
+  const box = $("showcaseList");
+  if (!channels.length) {
+    box.innerHTML = `<div class="empty">ยังไม่ได้เพิ่มช่อง TikTok<br />ล็อกอิน TikTok ใน Chrome แล้วกด "เพิ่มช่อง" ทางขวา</div>`;
+    $("showcaseHead").textContent = "สินค้าใน showcase · 0 รายการ";
+    $("showcasePager").classList.add("hidden");
+    renderShowcasePicks();
+    return;
+  }
+  if (view.showcase.loading) {
+    box.innerHTML = `<div class="empty">กำลังโหลด…</div>`;
+    $("showcasePager").classList.add("hidden");
+    return;
+  }
+  if (view.showcase.never || !view.showcase.products.length) {
+    box.innerHTML = active?.hasSession
+      ? `<div class="empty">ยังไม่ได้ดึง showcase ของช่องนี้<br />กด "ดึง showcase ของช่องนี้" ทางขวา</div>`
+      : `<div class="empty">session ของช่องนี้หมดอายุ<br />ล็อกอิน TikTok ด้วยบัญชีนี้ใน Chrome แล้วกด "เพิ่มช่อง" ซ้ำเพื่อรีเฟรช</div>`;
+    $("showcaseHead").textContent = "สินค้าใน showcase · 0 รายการ";
+    $("showcasePager").classList.add("hidden");
+    renderShowcasePicks();
+    return;
+  }
+
+  const items = showcaseVisible();
+  $("showcaseHead").textContent = `showcase ของ ${active?.username ? `@${active.username}` : (active?.name || "")}`
+    + ` · ${items.length} รายการ`
+    + (forThis?.partial ? " · ดึงไม่ครบ" : "");
+
+  const shown = renderPager("showcasePager", items.length, renderShowcase, "showcaseList");
+  box.innerHTML = items.slice(shown.from, shown.to).map((p) => {
+    const live = showcaseAvailable(p);
+    const stock = p.stock === null ? "" : ` · คงเหลือ ${p.stock}`;
+    // Not tickable when it cannot be pinned to a post — sending it would queue a
+    // video for a product the operator cannot actually attach.
+    return `
+    <div class="hit${live ? "" : " dim"}" data-showcase="${esc(p.id)}">
+      <label class="pick"><input type="checkbox" ${live ? "" : "disabled"} ${view.showcasePicked.has(p.id) ? "checked" : ""} /></label>
+      <div class="shot">${p.image ? `<img src="${esc(p.image)}" alt="" loading="lazy" />` : ""}</div>
+      <div class="hit-main">
+        <strong>${esc(p.title)}</strong>
+        <span class="hit-meta">${esc(p.id)}${p.price ? ` · ${esc(p.price)}` : ""}${stock}</span>
+      </div>
+      <div class="hit-score">${live
+        ? `<span class="sent-none">${esc(p.shop || "")}</span>`
+        : `<span class="sent-n bad">หมดสต๊อก</span>`}</div>
+    </div>`;
+  }).join("");
+
+  for (const row of box.querySelectorAll("[data-showcase]")) {
+    const id = row.dataset.showcase;
+    const box2 = row.querySelector('input[type="checkbox"]');
+    if (box2.disabled) continue;
+    box2.addEventListener("change", (e) => {
+      if (e.target.checked) view.showcasePicked.add(id); else view.showcasePicked.delete(id);
+      renderShowcasePicks();
+    });
+  }
+  renderShowcasePicks();
+}
+
+function renderShowcasePicks() {
+  const n = view.showcasePicked.size;
+  const btn = $("showcaseToQueue");
+  if (!btn) return;
+  btn.disabled = n === 0;
+  btn.textContent = n ? `ส่งเข้าคิวเจน · ${n}` : "ส่งเข้าคิวเจน";
+}
+
+function wireShowcase() {
+  if (!$("showcasePull")) return;
+
+  $("showcaseChannel").addEventListener("change", guard(async (e) => {
+    await api("/api/tiktok/channels", { method: "POST", body: { act: "select", id: e.target.value } });
+    view.showcase.never = true;           // force a reload for the new channel
+    await loadShowcaseItems(true);
+  }));
+
+  // Scanning replaced binding-one-at-a-time: every connected Chrome profile
+  // reports whichever account it is signed into, and duplicates collapse onto the
+  // newest scan. Managing them lives on the Tiktok Account page; this button is
+  // here only so the operator does not have to leave mid-task to pick up a
+  // profile they just signed in.
+  $("showcaseAddChannel").addEventListener("click", once("showcaseAddChannel", async () => {
+    const got = await api("/api/tiktok/channels", { method: "POST", body: { act: "scan" } });
+    if (!got.ok) { toast(got.error, true); return; }
+    toast(`สแกน ${got.profiles} โปรไฟล์ · เจอ ${got.found} บัญชี`
+      + (got.added ? ` · ใหม่ ${got.added}` : "")
+      + (got.duplicates ? ` · ซ้ำ ${got.duplicates} เก็บตัวล่าสุด` : ""));
+    await loadShowcaseItems(true);
+  }));
+
+  $("showcaseDeleteChannel").addEventListener("click", once("showcaseDeleteChannel", async () => {
+    const active = showcaseChannels().find((c) => c.id === showcaseActiveId());
+    if (!active) return;
+    const ok = await askConfirm("ลบบัญชีนี้?", {
+      say: active.name || active.id,
+      note: "session ที่เก็บไว้และ showcase ที่ดึงมาจะถูกลบไปด้วย",
+      ok: "ลบช่อง",
+    });
+    if (!ok) return;
+    const got = await api("/api/tiktok/channels", { method: "POST", body: { act: "delete", id: active.id } });
+    if (!got.ok) { toast(got.error, true); return; }
+    toast("ลบช่องแล้ว");
+    await loadShowcaseItems(true);
+  }));
+
+  $("showcasePull").addEventListener("click", once("showcasePull", async () => {
+    const got = await api("/api/tiktok/showcase", { method: "POST", body: { accountId: showcaseActiveId() } });
+    if (!got.ok) { toast(got.error, true); return; }
+    // A partial pull is reported as a warning, not as success. It is the one
+    // outcome an operator will otherwise read as "my products disappeared".
+    if (got.partial) toast(`ดึงได้ไม่ครบ — ${got.total} จากที่มีทั้งหมด (โดนจำกัดอัตราการเรียก) กดดึงใหม่เพื่อลองต่อ`, true);
+    else toast(`ดึง showcase ครบ ${got.total} สินค้า · พร้อมขาย ${got.available}`);
+    await loadShowcaseItems(true);
+  }));
+
+  $("showcaseSelectAll").addEventListener("click", () => {
+    // Only what can actually be pinned — "เลือกทั้งหมด" on a list showing
+    // out-of-stock rows must not tick the ones the row itself has locked.
+    const items = showcaseVisible().filter(showcaseAvailable);
+    // Toggle: a second press clears, which is the only way to undo a 700-row
+    // select without ticking them all off by hand.
+    const all = items.length && items.every((p) => view.showcasePicked.has(p.id));
+    view.showcasePicked.clear();
+    if (!all) for (const p of items) view.showcasePicked.add(p.id);
+    renderShowcase();
+  });
+
+  $("showcaseToQueue").addEventListener("click", once("showcaseToQueue", async () => {
+    const ids = [...view.showcasePicked];
+    if (!ids.length) return;
+    const got = await api("/api/tiktok/showcase/send", {
+      method: "POST",
+      body: { accountId: showcaseActiveId(), ids },
+    });
+    if (!got.ok) { toast(got.error, true); return; }
+    view.showcasePicked.clear();
+    toast(`ส่งเข้าคิวเจน ${got.added} สินค้า` + (got.skipped ? ` · ข้ามที่หมดสต๊อก ${got.skipped}` : ""));
+    renderShowcase();
+  }));
+
+  $("showcaseHideOos").addEventListener("change", (e) => {
+    // Straight through, not debounced: this is one checkbox the operator flips
+    // occasionally, not a text field firing per keystroke.
+    api("/api/settings", { method: "POST", body: { tiktok: { hideOutOfStock: e.target.checked } } })
+      .catch((err) => toast(err.message, true));
+    renderShowcase();
+  });
+}
+
+// ─────────────────────────────────────────── Manage Tiktok Account
+// A registry, not an editor: accounts are DISCOVERED by scanning every connected
+// Chrome profile, never added one at a time. The same TikTok account signed into
+// two profiles collapses onto the newest scan automatically (server side, in
+// scanProfiles) — so there is nothing here to resolve, only a note saying it
+// happened and which profile now owns it.
+//
+// Picking which account to USE is not on this page; that is the Showcase page's
+// own dropdown.
+
+/** Stable colour per Chrome profile, derived from its install id. Nothing is
+ *  stored — the same profile keeps the same colour across restarts, which is what
+ *  makes the chip scannable at a glance. */
+function profileColour(installId) {
+  let h = 0;
+  for (const ch of String(installId)) h = (h * 31 + ch.charCodeAt(0)) % 360;
+  return `hsl(${h} 62% 45%)`;
+}
+
+function profileChip(installId, label, online) {
+  const name = label || (installId ? `Chrome ${installId.slice(-4)}` : "ไม่ทราบโปรไฟล์");
+  return `<span class="prof-chip${online ? "" : " off"}" title="${online ? "ต่ออยู่" : "ไม่ได้เปิดอยู่"}">
+    <i class="sq" style="background:${profileColour(installId)}"></i>${esc(name)}</span>`;
+}
+
+// What each phase of a scan says. The wording is the operator's view of it, not
+// the code's: "รับคุกกี้แล้ว" is the moment the browser half is done and the
+// bridge half starts, which is the point at which a long wait stops being the
+// browser's fault.
+const SCAN_PHASE = {
+  start: (d) => `กำลังดึง… ${d ? `(${d})` : ""}`,
+  capture: (d) => `กำลังดึงจาก ${d || "Chrome"} — เปิดหน้า tiktok.com อยู่`,
+  resolve: (d) => `รับคุกกี้จาก ${d || "Chrome"} แล้ว · กำลังดึงโปรไฟล์จาก TikTok`,
+  done: (d) => `เสร็จแล้ว — ${d || "ไม่เจอบัญชี"}`,
+  error: (d) => `สแกนไม่สำเร็จ: ${d}`,
+};
+
+function renderScanBar() {
+  const bar = $("acctScanBar");
+  if (!bar) return;
+  const scan = state?.tiktok?.scan || {};
+  const phase = scan.phase || "";
+  // A finished scan keeps its line for a few seconds — long enough to read what
+  // happened, short enough that it does not become permanent furniture.
+  const fresh = scan.at && Date.now() - scan.at < 6000;
+  const show = scan.running || (fresh && (phase === "done" || phase === "error"));
+  bar.hidden = !show;
+  if (!show) return;
+
+  bar.classList.toggle("bad", phase === "error");
+  bar.classList.toggle("ok", phase === "done");
+  const say = SCAN_PHASE[phase] || (() => "กำลังดึง…");
+  const step = scan.total > 1 ? ` · ${Math.min(scan.done + 1, scan.total)}/${scan.total}` : "";
+  $("acctScanText").textContent = say(phase === "error" ? scan.error : scan.detail)
+    + (scan.running ? step : "");
+
+  // A finished line has to disappear on its own: nothing else will push state
+  // once the scan is over, so without this it would sit there until the next one.
+  if (!scan.running && fresh) setTimeout(renderScanBar, 6100 - (Date.now() - scan.at));
+}
+
+function renderTiktokAccounts() {
+  if (!$("acctList")) return;
+  const accounts = state?.tiktok?.accounts || [];
+  const profiles = state?.tiktok?.profiles || [];
+  const byInstall = new Map(profiles.map((p) => [p.installId, p]));
+
+  renderScanBar();
+  $("acctHead").textContent = `บัญชีที่สแกนได้ · ${accounts.length}`;
+
+  const online = profiles.filter((p) => p.online).length;
+  const scanning = Boolean(state?.tiktok?.scan?.running);
+  $("acctScan").disabled = online === 0 || scanning;
+  $("acctScan").textContent = scanning ? "กำลังสแกน…" : "สแกนใหม่ทุกโปรไฟล์";
+  $("acctScan").title = online ? "" : "ไม่มีโปรไฟล์ Chrome ที่ต่ออยู่";
+  $("acctVerifyAll").disabled = accounts.length === 0 || scanning;
+
+  // The note only appears when the last scan actually collapsed something —
+  // a permanent banner explaining a rule nobody hit is just noise.
+  const dup = view.acctLastScan?.duplicates || 0;
+  const note = $("acctDupNote");
+  note.hidden = !dup;
+  if (dup) {
+    note.innerHTML = `<span>⚠</span><span>บัญชีซ้ำ ${dup} บัญชี — เจอในหลายโปรไฟล์ Chrome `
+      + `ระบบเก็บตัวที่สแกนทีหลังไว้ให้แล้ว ไม่ต้องเลือกเอง</span>`;
+  }
+
+  if (!accounts.length) {
+    $("acctList").innerHTML = profiles.length
+      ? `<div class="empty">ยังไม่เจอบัญชี TikTok<br />ล็อกอิน TikTok ใน Chrome ที่ติดตั้ง extension ไว้ แล้วกด "สแกนใหม่ทุกโปรไฟล์"</div>`
+      : `<div class="empty">ยังไม่มีโปรไฟล์ Chrome ที่ต่ออยู่<br />ติดตั้ง extension-tiktok/ ใน Chrome แล้วเปิด Chrome โปรไฟล์นั้นทิ้งไว้ (ไม่ต้องเปิดแท็บ tiktok.com ค้าง)</div>`;
+  } else {
+    $("acctList").innerHTML = `<table class="acct-table">
+      <thead><tr>
+        <th>บัญชี TikTok</th>
+        <th style="width:190px">โปรไฟล์ Chrome</th>
+        <th style="width:130px">สถานะ</th>
+        <th style="width:86px">showcase</th>
+        <th style="width:96px">สแกนเมื่อ</th>
+        <th style="width:150px"></th>
+      </tr></thead>
+      <tbody>${accounts.map((a) => {
+        const prof = byInstall.get(a.installId);
+        const live = a.hasSession && !a.sessionError;
+        const pull = a.id === state?.tiktok?.showcase?.accountId ? state.tiktok.showcase : null;
+        return `<tr data-acct="${esc(a.id)}">
+          <td><div class="who">
+            <span class="av">${a.avatar ? `<img src="${esc(a.avatar)}" alt="" loading="lazy" />` : ""}</span>
+            <span><b>${esc(a.name || a.id)}</b><small>${a.username ? `@${esc(a.username)} · ` : ""}${esc(a.id)}</small></span>
+          </div></td>
+          <td>${profileChip(a.installId, a.profileLabel || prof?.label, Boolean(prof?.online))}</td>
+          <td>${live
+            ? `<span class="acct-badge ok"><i class="dot"></i>ใช้ได้</span>`
+            : `<span class="acct-badge bad" title="${esc(a.sessionError || "")}"><i class="dot"></i>session หมดอายุ</span>`}</td>
+          <td class="mono">${pull ? pull.total : "—"}</td>
+          <td class="mono">${a.scannedAt ? clock(a.scannedAt) : "—"}</td>
+          <td><div class="row-act">
+            <button type="button" class="btn btn-sm" data-act="verify">ตรวจ</button>
+            <button type="button" class="btn btn-sm" data-act="rename">เปลี่ยนชื่อ</button>
+            <button type="button" class="btn btn-sm btn-danger" data-act="delete">ลบ</button>
+          </div></td>
+        </tr>`;
+      }).join("")}</tbody></table>`;
+  }
+
+  const dead = profiles.filter((p) => !p.online);
+  $("acctFoot").innerHTML = [
+    `โปรไฟล์ Chrome ${profiles.length} ตัว · ต่ออยู่ ${online}`,
+    dead.length ? `โปรไฟล์ที่ไม่ได้เปิด (${dead.map((p) => esc(p.label)).join(", ")}) สแกนใหม่และสั่งโพสต์ผ่านไม่ได้` : "",
+    `session cookie ของทุกบัญชีเก็บใน <span class="mono">data/genclip.json</span> แบบไม่เข้ารหัส — ลบบัญชีที่ไม่ใช้ออก`,
+  ].filter(Boolean).join(" · ");
+
+  for (const row of $("acctList").querySelectorAll("[data-acct]")) {
+    const id = row.dataset.acct;
+    const account = accounts.find((a) => a.id === id);
+    for (const btn of row.querySelectorAll("[data-act]")) {
+      btn.addEventListener("click", guard(async () => {
+        if (btn.dataset.act === "verify") {
+          btn.disabled = true;
+          try {
+            const got = await api("/api/tiktok/channels", { method: "POST", body: { act: "verify", id } });
+            toast(got.live ? "session ยังใช้ได้" : `session ใช้ไม่ได้: ${got.error || "หมดอายุ"}`, !got.live);
+          } finally { btn.disabled = false; }
+          return;
+        }
+        if (btn.dataset.act === "rename") {
+          const name = await askText("เปลี่ยนชื่อบัญชี", account?.name || "", {
+            hint: "ชื่อที่ตั้งเองจะไม่ถูกเขียนทับตอนสแกนรอบหน้า",
+          });
+          if (!name) return;
+          await api("/api/tiktok/channels", { method: "POST", body: { act: "rename", id, name } });
+          toast("เปลี่ยนชื่อแล้ว");
+          return;
+        }
+        const ok = await askConfirm("ลบบัญชีนี้?", {
+          say: account?.name || id,
+          note: "session ที่เก็บไว้และ showcase ที่ดึงมาจะถูกลบไปด้วย · สแกนใหม่แล้วมันจะกลับมาถ้ายังล็อกอินอยู่",
+          ok: "ลบบัญชี",
+        });
+        if (!ok) return;
+        await api("/api/tiktok/channels", { method: "POST", body: { act: "delete", id } });
+        toast("ลบบัญชีแล้ว");
+      }));
+    }
+  }
+}
+
+function wireTiktokAccounts() {
+  if (!$("acctScan")) return;
+
+  $("acctScan").addEventListener("click", once("acctScan", async () => {
+    const got = await api("/api/tiktok/channels", { method: "POST", body: { act: "scan" } });
+    if (!got.ok) { toast(got.error, true); return; }
+    // Held so the duplicate note can say what the LAST scan did, rather than
+    // standing there permanently describing a rule.
+    view.acctLastScan = got;
+    const bits = [`สแกน ${got.profiles} โปรไฟล์`, `เจอ ${got.found} บัญชี`];
+    if (got.added) bits.push(`ใหม่ ${got.added}`);
+    if (got.duplicates) bits.push(`ซ้ำ ${got.duplicates} — เก็บตัวที่สแกนทีหลัง`);
+    toast(bits.join(" · "));
+    if (got.failed?.length) toast(`สแกนไม่สำเร็จ ${got.failed.length} โปรไฟล์ — ดู log`, true);
+    renderTiktokAccounts();
+  }));
+
+  $("acctVerifyAll").addEventListener("click", once("acctVerifyAll", async () => {
+    const got = await api("/api/tiktok/channels", { method: "POST", body: { act: "verify" } });
+    if (!got.ok) { toast(got.error, true); return; }
+    toast(got.dead
+      ? `ตรวจ ${got.checked} บัญชี · ใช้ไม่ได้ ${got.dead} บัญชี`
+      : `ตรวจ ${got.checked} บัญชี · ใช้ได้ทั้งหมด`, Boolean(got.dead));
+  }));
+}
+
+// ────────────────────────────────────────────────────── Manage Device (จัดการ ADB)
+// The registry of Android phones, joined with what `adb devices` says right now.
+//
+// The two halves are deliberately different in kind: the NAME, the ORDER and the
+// ACCOUNT are the operator's and are stored; the STATE is whatever adb reports
+// this second and is never stored. Persisting state is how a page ends up
+// claiming a phone is online after it was unplugged with the app closed — which
+// is the single thing this page exists to be honest about. ref9 keeps the same
+// split.
+//
+// Laid out from handoff screen 7, including the rule that rank and name are
+// INPUTS IN THE ROW. With fifty phones, a rename that costs a dialog is a rename
+// nobody does, and unnamed phones are why a posting queue reads as serial numbers.
+
+const DEV_STATE = {
+  device: { label: "พร้อมใช้", cls: "ok", fix: "" },
+  offline: { label: "หลุด", cls: "bad", fix: 'เสียบสายใหม่ หรือกดปุ่ม "ต่อเครื่องที่หลุดใหม่"' },
+  unauthorized: { label: "ยังไม่อนุญาต", cls: "warn", fix: 'ปลดล็อกจอมือถือแล้วกด "อนุญาต" ในกล่อง USB debugging' },
+  "no permissions": { label: "ไม่มีสิทธิ์", cls: "bad", fix: "ปัญหา driver/สิทธิ์ USB ฝั่งคอม" },
+  missing: { label: "ไม่พบเครื่อง", cls: "bad", fix: "เครื่องนี้ลงทะเบียนไว้แต่ตอนนี้ไม่ได้เสียบอยู่" },
+};
+
+const GRIP_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2">'
+  + '<path d="M9 7h.01M9 12h.01M9 17h.01M15 7h.01M15 12h.01M15 17h.01"></path></svg>';
+const ICON_TEST = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9">'
+  + '<path d="M4 12h3l2.5-6 4 12L16 12h4"></path></svg>';
+const ICON_PAUSE = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9">'
+  + '<path d="M9 5v14M15 5v14"></path></svg>';
+const ICON_PLAY = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9">'
+  + '<path d="M7 4.5l12 7.5-12 7.5z"></path></svg>';
+const ICON_TRASH = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9">'
+  + '<path d="M5 7h14M9 7V5h6v2M7 7l1 13h8l1-13"></path></svg>';
+
+function devRows() {
+  return state?.adb?.devices || [];
+}
+
+/** Rows after the search box. Matching serial as well as name matters: the search
+ *  is how you find the phone whose sticker you are holding. */
+function devVisible() {
+  const q = (view.devSearch || "").trim().toLowerCase();
+  const rows = devRows();
+  if (!q) return rows;
+  return rows.filter((d) => `${d.name || ""} ${d.serial} ${d.model || ""} ${d.account || ""}`
+    .toLowerCase().includes(q));
+}
+
+function renderDevices() {
+  if (!$("devList")) return;
+  const all = devRows();
+  const rows = devVisible();
+  const registered = all.filter((d) => d.registered);
+  const strangers = all.filter((d) => !d.registered);
+  const online = all.filter((d) => d.online).length;
+
+  // The note carries the ONE thing that stops everything: no adb at all. A phone
+  // being unplugged is a row-level state, not a page-level alarm.
+  const note = $("devNote");
+  const broken = state?.adb?.ok === false;
+  note.hidden = !broken && !strangers.length;
+  if (broken) {
+    note.innerHTML = `<span>⚠</span><span>${esc(state?.adb?.error || "adb ใช้งานไม่ได้")}</span>`;
+  } else if (strangers.length) {
+    note.innerHTML = `<span>⚠</span><span>เจอเครื่องที่ยังไม่ได้ลงทะเบียน ${strangers.length} เครื่อง — `
+      + `กด "สแกนเครื่อง" เพื่อเพิ่มเข้าทะเบียน</span>`;
+  }
+
+  if (!rows.length) {
+    $("devList").innerHTML = `<div class="empty">${all.length
+      ? "ไม่มีเครื่องที่ตรงกับคำค้น"
+      : "ยังไม่พบเครื่อง Android<br />เสียบสาย USB เปิด USB debugging แล้วกด \"สแกนเครื่อง\""}</div>`;
+  } else {
+    $("devList").innerHTML = rows.map((d, i) => {
+      const meta = DEV_STATE[d.state] || { label: d.state, cls: "bad", fix: "" };
+      const cls = d.paused ? "wait" : meta.cls === "ok" ? "ok" : meta.cls === "warn" ? "wait" : "bad";
+      return `<div class="dev-row" data-dev="${esc(d.serial)}" ${d.registered ? 'draggable="true"' : ""}>
+        <span class="dev-grip" title="${d.registered ? "ลากเพื่อจัดอันดับ" : "ยังไม่ลงทะเบียน"}">${d.registered ? GRIP_SVG : ""}</span>
+        ${d.registered
+          ? `<input class="rank" value="${i + 1}" data-f="rank" inputmode="numeric" />`
+          : `<span class="mono" style="color:var(--text-faint-2);text-align:center">—</span>`}
+        ${d.registered
+          ? `<input value="${esc(d.name || "")}" data-f="name" placeholder="ตั้งชื่อเครื่อง" />`
+          : `<span class="model">${esc(d.name || d.serial)}</span>`}
+        <span class="sn" title="${esc(d.serial)}">${esc(d.serial)}</span>
+        <span class="model">${esc(d.model || "—")}</span>
+        ${d.registered
+          ? `<input class="acct" value="${esc(d.account || "")}" data-f="account" placeholder="@บัญชี" />`
+          : `<span class="model">—</span>`}
+        <span class="pq-state ${cls}" title="${esc(meta.fix)}"><i></i>${esc(d.paused ? "หยุดรับงาน" : meta.label)}</span>
+        <span class="acts">${d.registered ? `
+          <button type="button" class="btn btn-icon" data-act="test" title="ทดสอบเครื่อง" ${d.online ? "" : "disabled"}>${ICON_TEST}</button>
+          <button type="button" class="btn btn-icon" data-act="pause" title="${d.paused ? "ให้รับงาน" : "หยุดรับงาน"}">${d.paused ? ICON_PLAY : ICON_PAUSE}</button>
+          <button type="button" class="btn btn-icon btn-danger" data-act="delete" title="ลบออกจากทะเบียน">${ICON_TRASH}</button>
+        ` : `<button type="button" class="btn btn-sm btn-accent" data-act="adopt">เพิ่ม</button>`}</span>
+      </div>`;
+    }).join("");
+  }
+
+  $("devFootLeft").textContent = [
+    `${registered.length} เครื่องในระบบ · พร้อมใช้ ${online}`,
+    rows.length !== all.length ? `แสดง ${rows.length}` : "",
+    "ลากเพื่อจัดอันดับ",
+  ].filter(Boolean).join(" · ");
+  $("devFootRight").textContent = state?.adb?.scannedAt
+    ? `สแกน ${clock(state.adb.scannedAt)} · adb server 5037`
+    : "adb server 5037";
+
+  wireDevRows();
+  renderAdbLog();
+}
+
+/** The live adb tail. Rendered from the snapshot, so it follows the same push as
+ *  everything else rather than polling on its own. */
+function renderAdbLog() {
+  const box = $("devLog");
+  if (!box) return;
+  const rows = state?.adb?.log || [];
+  if (!rows.length) {
+    box.innerHTML = `<div class="r"><span></span><span>ยังไม่มีคำสั่ง adb ในรอบนี้</span></div>`;
+    return;
+  }
+  // Follow the tail only when the operator is already at the bottom. Scrolling up
+  // to read something and being yanked back down is the behaviour the handoff
+  // explicitly rules out.
+  const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+  box.innerHTML = rows.map((l) => `<div class="r">`
+    + `<span>${clock(l.ts)}</span>`
+    + `<span class="${l.level === "error" ? "error" : l.level === "warn" ? "warn" : ""}" title="${esc(l.msg)}">${esc(l.msg)}</span>`
+    + `</div>`).join("");
+  if (stick) box.scrollTop = box.scrollHeight;
+}
+
+/** Send the current visual order to the server. Serials, not indexes — an index
+ *  list is only meaningful against the list it was built from, and the snapshot
+ *  can change under a slow drag. */
+async function saveDevOrder() {
+  const serials = [...$("devList").querySelectorAll("[data-dev]")]
+    .map((el) => el.dataset.dev)
+    .filter((s) => devRows().find((d) => d.serial === s && d.registered));
+  await api("/api/devices", { method: "POST", body: { act: "reorder", serials } });
+}
+
+function wireDevRows() {
+  let dragging = null;
+
+  for (const row of $("devList").querySelectorAll("[data-dev]")) {
+    const serial = row.dataset.dev;
+    const dev = devRows().find((d) => d.serial === serial);
+
+    // ── inline edits ──
+    for (const input of row.querySelectorAll("input[data-f]")) {
+      // A drag started on an input would select text instead of moving the row,
+      // and a row that only sometimes drags is worse than one that never does.
+      input.addEventListener("mousedown", () => { row.draggable = false; });
+      input.addEventListener("blur", () => { row.draggable = true; });
+
+      input.addEventListener("change", guard(async () => {
+        const f = input.dataset.f;
+        if (f === "name") {
+          const name = input.value.trim();
+          if (!name) { input.value = dev.name || ""; return; }
+          await api("/api/devices", { method: "POST", body: { act: "rename", serial, name } });
+          return;
+        }
+        if (f === "account") {
+          await api("/api/devices", { method: "POST", body: { act: "account", serial, account: input.value.trim() } });
+          return;
+        }
+        // rank: a number typed straight into the row is a reorder, so it is
+        // resolved to a serial list the same way a drag is.
+        const want = Math.max(1, Math.min(devRows().filter((d) => d.registered).length, parseInt(input.value, 10) || 1));
+        const order = devRows().filter((d) => d.registered).map((d) => d.serial);
+        const from = order.indexOf(serial);
+        if (from < 0) return;
+        order.splice(from, 1);
+        order.splice(want - 1, 0, serial);
+        await api("/api/devices", { method: "POST", body: { act: "reorder", serials: order } });
+      }));
+      input.addEventListener("keydown", (e) => { if (e.key === "Enter") input.blur(); });
+    }
+
+    // ── drag to reorder ──
+    row.addEventListener("dragstart", (e) => {
+      dragging = row;
+      row.classList.add("dragging");
+      e.dataTransfer.effectAllowed = "move";
+      // Firefox refuses to start a drag without data on the transfer.
+      e.dataTransfer.setData("text/plain", serial);
+    });
+    row.addEventListener("dragend", () => {
+      row.classList.remove("dragging");
+      for (const r of $("devList").children) r.classList?.remove("over");
+      dragging = null;
+      saveDevOrder().catch((err) => toast(err.message, true));
+    });
+    row.addEventListener("dragover", (e) => {
+      if (!dragging || dragging === row) return;
+      e.preventDefault();
+      row.classList.add("over");
+      const box = row.getBoundingClientRect();
+      const after = e.clientY > box.top + box.height / 2;
+      row.parentNode.insertBefore(dragging, after ? row.nextSibling : row);
+    });
+    row.addEventListener("dragleave", () => row.classList.remove("over"));
+
+    // ── row actions ──
+    for (const btn of row.querySelectorAll("[data-act]")) {
+      btn.addEventListener("click", guard(async () => {
+        const act = btn.dataset.act;
+
+        if (act === "test") {
+          btn.disabled = true;
+          try {
+            const got = await api("/api/devices", { method: "POST", body: { act: "test", serial } });
+            if (!got.ok) { toast(got.error || "เครื่องไม่ตอบ", true); return; }
+            toast(`${dev.name}: จอ ${got.size.width}×${got.size.height}`
+              + ` · เน็ต ${got.internet ? "ต่ออยู่" : "ไม่ต่อ"}`
+              + (got.foreground ? ` · หน้าจอ ${got.foreground}` : ""), !got.internet);
+          } finally { btn.disabled = false; }
+          return;
+        }
+
+        if (act === "pause") {
+          await api("/api/devices", { method: "POST", body: { act: "pause", serial, paused: !dev.paused } });
+          toast(dev.paused ? "เครื่องนี้กลับมารับงานแล้ว" : "หยุดแจกงานให้เครื่องนี้แล้ว");
+          return;
+        }
+
+        if (act === "adopt") {
+          // Adopting one stranger is a scan — the scan merges everything it sees
+          // and keeps names, so there is no separate "add this one" path to drift.
+          await api("/api/devices", { method: "POST", body: { act: "scan" } });
+          toast("เพิ่มเข้าทะเบียนแล้ว");
+          return;
+        }
+
+        const ok = await askConfirm("ลบเครื่องนี้ออกจากทะเบียน?", {
+          say: `${dev.name || serial}`,
+          note: "ชื่อ อันดับ และบัญชีที่ตั้งไว้จะหายไป · เครื่องยังเสียบอยู่ก็สแกนกลับเข้ามาใหม่ได้",
+          ok: "ลบเครื่อง",
+        });
+        if (!ok) return;
+        await api("/api/devices", { method: "POST", body: { act: "delete", serial } });
+        toast("ลบออกจากทะเบียนแล้ว");
+      }));
+    }
+  }
+}
+
+const BULK_CONFIRM = {
+  clearUploads: {
+    say: "ลบไฟล์ที่แอปนี้ส่งเข้าเครื่องไว้ ทุกเครื่อง",
+    note: "ลบเฉพาะโฟลเดอร์ ShopeeUpload และ GenClipUpload — คลิปในเครื่องที่ผู้ใช้ถ่ายเองไม่ถูกแตะ",
+    ok: "ล้างไฟล์ค้าง",
+  },
+  restartAdb: {
+    say: "kill-server แล้ว start-server",
+    note: "ทุกเครื่องจะหลุดชั่วครู่แล้วต่อกลับ · งานที่กำลังทำอยู่จะล้มเหลว",
+    ok: "รีสตาร์ท adb",
+  },
+  disconnect: {
+    say: "ถอนเครื่องที่ต่อผ่านเครือข่าย",
+    note: "เครื่องที่เสียบสาย USB ไม่ได้รับผลจากคำสั่งนี้",
+    ok: "ถอนการเชื่อมต่อ",
+  },
+};
+
+function wireDevices() {
+  if (!$("devScan")) return;
+
+  $("devScan").addEventListener("click", once("devScan", async () => {
+    const got = await api("/api/devices", { method: "POST", body: { act: "scan" } });
+    if (!got.ok) { toast(got.error, true); return; }
+    toast(`เจอ ${got.found} เครื่อง` + (got.added ? ` · ใหม่ ${got.added}` : " · ไม่มีเครื่องใหม่"));
+  }));
+
+  $("devReconnect").addEventListener("click", once("devReconnect", async () => {
+    const got = await api("/api/devices", { method: "POST", body: { act: "reconnect" } });
+    if (!got.ok) { toast(got.error, true); return; }
+    toast("สั่งต่อใหม่แล้ว — รอสักครู่แล้วดูสถานะ");
+  }));
+
+  // "เรียงอันดับอัตโนมัติ": usable phones first, then by name. Not by serial —
+  // serial order is arbitrary to a human and the point of the ranking is that the
+  // top of the list is the phone that will take the next job.
+  $("devAutoRank").addEventListener("click", once("devAutoRank", async () => {
+    const rank = (d) => (d.online && !d.paused ? 0 : d.online ? 1 : 2);
+    const serials = devRows().filter((d) => d.registered).slice()
+      .sort((a, b) => rank(a) - rank(b) || String(a.name || a.serial).localeCompare(String(b.name || b.serial), "th"))
+      .map((d) => d.serial);
+    await api("/api/devices", { method: "POST", body: { act: "reorder", serials } });
+    toast("เรียงอันดับใหม่แล้ว — เครื่องที่พร้อมรับงานขึ้นก่อน");
+  }));
+
+  $("devSearch").addEventListener("input", () => {
+    view.devSearch = $("devSearch").value;
+    renderDevices();
+  });
+
+  for (const btn of $("devBulk").querySelectorAll("[data-cmd]")) {
+    btn.addEventListener("click", guard(async () => {
+      const cmd = btn.dataset.cmd;
+      const ask = BULK_CONFIRM[cmd];
+      if (ask && !(await askConfirm(btn.textContent.trim() + "?", ask))) return;
+
+      btn.disabled = true;
+      try {
+        const got = await api("/api/devices", { method: "POST", body: { act: "bulk", cmd } });
+        if (!got.ok) { toast(got.error || "คำสั่งไม่สำเร็จ", true); return; }
+        if (cmd === "disconnect") { toast(got.message || "ไม่มีเครื่องที่ต่อผ่านเครือข่าย"); return; }
+        if (cmd === "restartAdb") { toast("รีสตาร์ท adb แล้ว"); return; }
+        const bad = got.failed || [];
+        toast(`สำเร็จ ${got.done} เครื่อง` + (bad.length ? ` · ไม่สำเร็จ ${bad.length}: ${bad[0].name} (${bad[0].error})` : ""),
+          bad.length > 0);
+      } finally { btn.disabled = false; }
+    }));
+  }
+}
+
+// ─────────────────────────────────────────────────────── Manage Video
+// The finished-video library, read from disk rather than from the job history —
+// see server/library.mjs for why those two disagree.
+//
+// The row list is NOT in the SSE snapshot (a library runs to hundreds of files
+// and the snapshot ships on every state change), so it is fetched on demand and
+// held here, the same way the Showcase page holds its products.
+
+const POST_WHERE = {
+  shopee: "Shopee",
+  tiktok: "TikTok",
+  tiktokWeb: "TikTok Web",
+};
+
+/** Where a spread can send work. TikTok Web is absent on purpose: it drives one
+ *  Chrome, so "spread it over the phones" means nothing there. */
+const DEST_LABEL = { shopee: "Shopee", tiktok: "TikTok" };
+const SPREAD_MODE_LABEL = {
+  even: "เท่ากันทุกเครื่อง",
+  rank: "ตามอันดับเครื่อง",
+  space: "ตามพื้นที่ว่าง",
+};
+
+function fmtBytes(n) {
+  if (!n) return "—";
+  if (n >= 1024 * 1024 * 1024) return `${(n / 1024 / 1024 / 1024).toFixed(1)} GB`;
+  if (n >= 1024 * 1024) return `${Math.round(n / 1024 / 1024)} MB`;
+  return `${Math.round(n / 1024)} KB`;
+}
+
+function fmtWhen(ts) {
+  if (!ts) return "—";
+  const d = new Date(ts);
+  const today = new Date();
+  const sameDay = d.toDateString() === today.toDateString();
+  return sameDay ? clock(ts) : `${d.getDate()}/${d.getMonth() + 1} ${clock(ts)}`;
+}
+
+async function loadLibrary(force = false) {
+  if (!force && view.library.loadedAt && Date.now() - view.library.loadedAt < 2000) return;
+  try {
+    const got = await api("/api/library", { method: "POST", body: { act: "list" } });
+    view.library = { videos: got.videos || [], loadedAt: Date.now() };
+  } catch (err) {
+    view.library = { videos: [], loadedAt: Date.now() };
+    toast(err.message, true);
+  }
+  renderLibrary();
+}
+
+/** Was this clip posted to the platform the page is currently about?
+ *
+ *  TikTok counts BOTH ways of getting there — the phone app and tiktok.com — as
+ *  one platform. They are separate destinations to the queue because they are
+ *  different machinery, but to the person asking "did this clip go up on TikTok"
+ *  they are the same question, and answering "no" for a clip already live would
+ *  be how it gets posted twice. */
+function postedTo(video, dest) {
+  const p = video.posted || {};
+  return dest === "tiktok" ? Boolean(p.tiktok || p.tiktokWeb) : Boolean(p[dest]);
+}
+
+function libraryVisible() {
+  const all = view.library.videos || [];
+  if (view.libFilter === "posted") return all.filter((v) => postedTo(v, view.libDest));
+  if (view.libFilter === "unposted") return all.filter((v) => !postedTo(v, view.libDest));
+  return all;
+}
+
+function renderLibrary() {
+  if (!$("libList")) return;
+  const rows = libraryVisible();
+  const summary = state?.library || {};
+
+  $("libHead").textContent = `วิดีโอที่เจนเสร็จ · ${rows.length}`
+    + (view.libFilter !== "all" ? ` (จากทั้งหมด ${summary.total ?? view.library.videos.length})` : "");
+
+  for (const b of $("libFilter").querySelectorAll("[data-f]")) {
+    b.classList.toggle("on", b.dataset.f === view.libFilter);
+  }
+  for (const b of $("libDest").querySelectorAll("[data-dest]")) {
+    b.classList.toggle("on", b.dataset.dest === view.libDest);
+  }
+  {
+    const all = view.library.videos || [];
+    const went = all.filter((v) => postedTo(v, view.libDest)).length;
+    const what = view.libDest === "tiktok" ? "TikTok (แอป + เว็บ)" : "Shopee";
+    $("libDestNote").textContent = all.length
+      ? `กำลังดู ${what} — โพสต์แล้ว ${went} · ยังไม่โพสต์ ${all.length - went} จากทั้งหมด ${all.length} ไฟล์`
+      : `กำลังดู ${what}`;
+  }
+
+  // The note is for the one state that stops the page being useful.
+  const note = $("libNote");
+  const empty = !(view.library.videos || []).length;
+  note.hidden = !empty;
+  if (empty) {
+    note.innerHTML = `<span>⚠</span><span>ยังไม่มีวิดีโอในโฟลเดอร์ <span class="mono">video-final</span> — `
+      + `เจนจากหน้า Jobs Queue หรือรวมคลิปจากหน้า Merge Clip ก่อน</span>`;
+  }
+
+  if (!rows.length) {
+    $("libList").innerHTML = `<div class="empty">${empty
+      ? "ยังไม่มีวิดีโอ"
+      : "ไม่มีวิดีโอที่ตรงกับตัวกรองนี้"}</div>`;
+    $("libPager").classList.add("hidden");
+    renderLibraryPicks();
+    return;
+  }
+
+  const shown = renderPager("libPager", rows.length, renderLibrary, "libList");
+  $("libList").innerHTML = `<table class="acct-table">
+    <thead><tr>
+      <th style="width:34px"></th>
+      <th>วิดีโอ</th>
+      <th style="width:120px">ออเดอร์</th>
+      <th style="width:84px">ขนาด</th>
+      <th style="width:104px">เจนเมื่อ</th>
+      <th style="width:180px">โพสต์แล้ว</th>
+      <th style="width:120px"></th>
+    </tr></thead>
+    <tbody>${rows.slice(shown.from, shown.to).map((v) => {
+      const went = Object.keys(v.posted);
+      return `<tr data-vid="${esc(v.id)}">
+        <td><input type="checkbox" ${view.libPicked.has(v.id) ? "checked" : ""} /></td>
+        <td><div class="who">
+          <span><b>${esc(v.title || v.name)}</b><small>${esc(v.name)}</small></span>
+        </div></td>
+        <td class="mono">${esc(v.orderNumber || "—")}</td>
+        <td class="mono">${fmtBytes(v.bytes)}</td>
+        <td class="mono">${fmtWhen(v.madeAt)}</td>
+        <td>${went.length
+          ? went
+            // The platform the page is about comes first; the other one is still
+            // shown, because "posted on the other platform" is the fact that
+            // decides whether this clip is worth queueing at all.
+            .sort((x, y) => (postedTo({ posted: { [y]: v.posted[y] } }, view.libDest) ? 1 : 0)
+              - (postedTo({ posted: { [x]: v.posted[x] } }, view.libDest) ? 1 : 0))
+            .map((w) => `<span class="acct-badge ${postedTo({ posted: { [w]: v.posted[w] } }, view.libDest) ? "ok" : ""}" title="${esc(fmtWhen(v.posted[w].at))}">`
+              + `<i class="dot"></i>${esc(POST_WHERE[w] || w)}</span>`).join(" ")
+          : `<span class="sent-none">ยังไม่ได้โพสต์</span>`}</td>
+        <td><div class="row-act">
+          <button type="button" class="btn btn-sm" data-act="play">ดู</button>
+          <button type="button" class="btn btn-sm" data-act="reveal">เปิดโฟลเดอร์</button>
+        </div></td>
+      </tr>`;
+    }).join("")}</tbody></table>`;
+
+  for (const row of $("libList").querySelectorAll("[data-vid]")) {
+    const id = row.dataset.vid;
+    const video = rows.find((v) => v.id === id);
+    row.querySelector('input[type="checkbox"]').addEventListener("change", (e) => {
+      if (e.target.checked) view.libPicked.add(id); else view.libPicked.delete(id);
+      renderLibraryPicks();
+    });
+    for (const btn of row.querySelectorAll("[data-act]")) {
+      btn.addEventListener("click", guard(async () => {
+        if (btn.dataset.act === "play") return openVideo(video.url, video.title || video.name);
+        const got = await api("/api/library", { method: "POST", body: { act: "reveal", id } });
+        if (!got.ok) toast(got.error, true);
+      }));
+    }
+  }
+  renderLibraryPicks();
+}
+
+function renderLibraryPicks() {
+  const n = view.libPicked.size;
+  const btn = $("libDelete");
+  if (!btn) return;
+  btn.disabled = n === 0;
+  btn.textContent = n ? `ลบที่เลือก · ${n}` : "ลบที่เลือก";
+
+  const s = state?.library || {};
+  $("libFoot").innerHTML = [
+    `ทั้งหมด ${s.total ?? 0} ไฟล์ · ${fmtBytes(s.bytes ?? 0)}`,
+    `โพสต์แล้ว ${s.posted ?? 0} · ยังไม่โพสต์ ${s.unposted ?? 0}`,
+    `อ่านจากโฟลเดอร์ <span class="mono">video-final</span> โดยตรง — ลบไฟล์เองข้างนอกแล้วกดรีเฟรช รายการก็ตรงตาม`,
+  ].join(" · ");
+}
+
+function wireLibrary() {
+  if (!$("libRefresh")) return;
+
+  $("libRefresh").addEventListener("click", once("libRefresh", () => loadLibrary(true)));
+
+  for (const b of $("libFilter").querySelectorAll("[data-f]")) {
+    b.addEventListener("click", () => {
+      view.libFilter = b.dataset.f;
+      view.pages.libPager = 0;         // a filter change invalidates the page number
+      renderLibrary();
+    });
+  }
+
+  // Same control, same behaviour as วางลิงค์ / ค้นหาคำ on the product page.
+  for (const b of $("libDest").querySelectorAll("[data-dest]")) {
+    b.addEventListener("click", () => {
+      view.libDest = b.dataset.dest;
+      view.pages.libPager = 0;
+      // The tick marks were made against the other platform's list; carrying them
+      // over means a delete that hits files the operator can no longer see.
+      view.libPicked.clear();
+      renderLibrary();
+    });
+  }
+
+  $("libSelectAll").addEventListener("click", () => {
+    const rows = libraryVisible();
+    const all = rows.length && rows.every((v) => view.libPicked.has(v.id));
+    view.libPicked.clear();
+    if (!all) for (const v of rows) view.libPicked.add(v.id);
+    renderLibrary();
+  });
+
+  $("libDelete").addEventListener("click", once("libDelete", async () => {
+    const ids = [...view.libPicked];
+    if (!ids.length) return;
+    const ok = await askConfirm(`ลบวิดีโอ ${ids.length} ไฟล์?`, {
+      say: ids.length === 1 ? ids[0] : `${ids.length} ไฟล์`,
+      note: "ลบไฟล์ออกจากดิสก์จริง กู้คืนไม่ได้",
+      ok: "ลบไฟล์",
+    });
+    if (!ok) return;
+    const got = await api("/api/library", { method: "POST", body: { act: "deleteMany", ids } });
+    if (!got.ok) { toast(got.error, true); return; }
+    view.libPicked.clear();
+    toast(`ลบแล้ว ${got.deleted} ไฟล์`);
+    await loadLibrary(true);
+  }));
+}
+
+// ─────────────────────────────────────────────── Set VDO Device (กระจายงาน)
+// The rule for handing finished clips out to the phones: how many each may hold,
+// in what order they get filled, and whether one clip may go to two of them.
+//
+// Every number in the table is computed by the BRIDGE (spreadPlan in
+// server/bridge.mjs) and drawn here as it arrives. Two implementations of "who
+// gets what" — one to preview and one to apply — is how a page ends up promising
+// a spread it does not perform.
+
+/** Why a phone is sitting this one out. All three are row states, not errors: the
+ *  row stays, greyed, with the reason on it, because a phone that vanishes from
+ *  the list reads as one the page forgot about. */
+const SPREAD_SKIP = {
+  offline: { label: "ไม่ได้ต่อ", cls: "bad" },
+  paused: { label: "หยุดรับงาน", cls: "wait" },
+  off: { label: "ไม่ร่วมกระจาย", cls: "" },
+};
+
+function spreadForm() {
+  return {
+    dest: $("sdDest").value,
+    perDevice: Number($("sdPer").value) || 0,
+    mode: $("sdMode").value,
+    unique: $("sdUnique").value === "1",
+  };
+}
+
+/** Fill the rule boxes from what was last applied. Skips whatever the operator
+ *  has open — a state push must not rewrite a box being typed in, the same rule
+ *  the sliders and refImages already follow. */
+function seedSpreadForm() {
+  if (!$("sdPer")) return;
+  const cfg = state?.settings?.spread || {};
+  const set = (id, value) => {
+    const el = $(id);
+    if (el && document.activeElement !== el) el.value = value;
+  };
+  set("sdDest", cfg.dest || "tiktok");
+  set("sdPer", cfg.perDevice ?? 6);
+  set("sdMode", cfg.mode || "even");
+  set("sdUnique", cfg.unique === false ? "0" : "1");
+}
+
+/**
+ * Ask the bridge to work the spread out, and draw the answer.
+ *
+ * `space` costs one `df` per phone over adb, so it is only asked for when the
+ * mode actually weighs by disk or the operator pressed the button for it.
+ */
+async function refreshSpread({ space = false } = {}) {
+  if (!$("sdList")) return;
+  try {
+    const got = await api("/api/post", {
+      method: "POST",
+      body: { act: "spreadPlan", ...spreadForm(), space },
+    });
+    if (!got.ok) throw new Error(got.error || "คำนวณไม่สำเร็จ");
+    view.spread = { plan: got, error: "" };
+  } catch (err) {
+    view.spread = { plan: null, error: err.message };
+  }
+  renderSpread();
+}
+
+function renderSpread() {
+  if (!$("sdList")) return;
+  seedSpreadForm();
+
+  const plan = view.spread?.plan;
+  const failed = view.spread?.error;
+
+  // One note, for the one thing that stops the page being useful. A single phone
+  // being unplugged is a row state and is shown as one.
+  const note = $("sdNote");
+  const broken = state?.adb?.ok === false;
+  note.hidden = !broken && !failed;
+  if (broken) {
+    note.innerHTML = `<span>⚠</span><span>${esc(state?.adb?.error || "adb ใช้งานไม่ได้")}</span>`;
+  } else if (failed) {
+    note.innerHTML = `<span>⚠</span><span>${esc(failed)}</span>`;
+  }
+
+  if (!plan) {
+    $("sdList").innerHTML = `<div class="empty">ยังคำนวณไม่ได้ — กด "คำนวณใหม่" อีกครั้ง</div>`;
+    return;
+  }
+
+  $("sdPool").textContent = plan.poolTotal;
+  $("sdHead").textContent = `เครื่องที่รับงาน · ${plan.usable} จาก ${plan.devices.length}`;
+  $("sdRun").disabled = plan.total === 0;
+  $("sdRun").textContent = plan.total ? `กระจายงานทั้งหมด · ${plan.total}` : "กระจายงานทั้งหมด";
+
+  if (!plan.devices.length) {
+    $("sdList").innerHTML = `<div class="empty">ยังไม่มีเครื่องในทะเบียน<br />`
+      + `ไปหน้า Manage Device แล้วกด "สแกนเครื่อง" ก่อน</div>`;
+  } else {
+    $("sdList").innerHTML = plan.devices.map((d) => {
+      const skip = SPREAD_SKIP[d.skip];
+      const after = d.have + d.add;
+      const pct = d.limit ? Math.min(100, Math.round((after / d.limit) * 100)) : 0;
+      return `<div class="sd-row${d.skip ? " out" : ""}" data-sd="${esc(d.serial)}">
+        <span><input type="checkbox" data-f="on" ${d.off ? "" : "checked"} /></span>
+        <span class="rank">#${String(d.rank).padStart(2, "0")}</span>
+        <strong class="nm" title="${esc(d.name)}">${esc(d.name)}</strong>
+        <span class="sn" title="${esc(d.serial)}">${esc(d.serial)}</span>
+        <span class="pq-state ${skip ? skip.cls : "ok"}"><i></i>${esc(skip ? skip.label : "พร้อม")}</span>
+        <span class="num">${d.have} คลิป</span>
+        <span class="quota">
+          <button type="button" class="btn btn-icon" data-act="less" title="ลดโควตา">−</button>
+          <input data-f="limit" inputmode="numeric" autocomplete="off"
+                 value="${d.own || ""}" placeholder="${plan.perDevice}" title="ว่าง = ใช้ค่ากลางของหน้านี้" />
+          <button type="button" class="btn btn-icon" data-act="more" title="เพิ่มโควตา">+</button>
+        </span>
+        <b class="add${d.add ? " on" : ""}">${d.add ? `+${d.add}` : "—"}</b>
+        <span class="bar">
+          <i><b class="${after >= d.limit && d.limit ? "full" : ""}" style="width:${pct}%"></b></i>
+          <small>${after}/${d.limit || "—"}</small>
+        </span>
+        <small class="free">${d.free ? fmtBytes(d.free) : "—"}</small>
+      </div>`;
+    }).join("");
+    wireSpreadRows(plan);
+  }
+
+  $("sdFootLeft").textContent = [
+    `${plan.usable} เครื่อง · โยนรวม ${plan.total} คลิป`,
+    plan.unique ? "" : "อนุญาตคลิปซ้ำข้ามเครื่อง",
+  ].filter(Boolean).join(" · ");
+  $("sdFootRight").textContent = plan.unique
+    ? `คงเหลือใน pool ${plan.poolLeft} คลิป`
+    : `pool ${plan.poolTotal} คลิป (หมุนซ้ำ)`;
+}
+
+/** Write one phone's row settings back. Takes a list because "เลือกทั้งหมด" is one
+ *  gesture: fifty separate calls would be fifty state pushes for one click. */
+async function saveSpreadRow(serials, patch) {
+  const got = await api("/api/devices", { method: "POST", body: { act: "spread", serials, ...patch } });
+  if (!got.ok) { toast(got.error, true); return false; }
+  return true;
+}
+
+function wireSpreadRows(plan) {
+  for (const row of $("sdList").querySelectorAll("[data-sd]")) {
+    const serial = row.dataset.sd;
+    const dev = plan.devices.find((d) => d.serial === serial);
+
+    row.querySelector('[data-f="on"]').addEventListener("change", guard(async (e) => {
+      if (await saveSpreadRow([serial], { off: !e.target.checked })) refreshSpread();
+    }));
+
+    const box = row.querySelector('[data-f="limit"]');
+    const write = guard(async (value) => {
+      if (await saveSpreadRow([serial], { limit: value })) refreshSpread();
+    });
+    box.addEventListener("change", () => write(Number(box.value) || 0));
+    // Enter commits without waiting for the box to lose focus — an operator
+    // walking down fifty rows with the keyboard never blurs one deliberately.
+    box.addEventListener("keydown", (e) => { if (e.key === "Enter") box.blur(); });
+
+    for (const btn of row.querySelectorAll("[data-act]")) {
+      btn.addEventListener("click", () => {
+        // Stepping from the RESOLVED limit, not from the empty box: the first
+        // press on a phone that has no override of its own should move away from
+        // the page's number, not from zero.
+        const step = btn.dataset.act === "more" ? 1 : -1;
+        write(Math.max(0, (dev?.limit || 0) + step));
+      });
+    }
+  }
+}
+
+function wireSpread() {
+  if (!$("sdRun")) return;
+
+  for (const id of ["sdDest", "sdPer", "sdMode", "sdUnique"]) {
+    // `change` and not `input`: re-planning on every keystroke in the number box
+    // would fire a request per digit, and "6" is a prefix of "60".
+    $(id).addEventListener("change", () => refreshSpread());
+  }
+
+  $("sdRefresh").addEventListener("click", once("sdRefresh", () => refreshSpread()));
+  $("sdSpace").addEventListener("click", once("sdSpace", () => refreshSpread({ space: true })));
+
+  for (const [id, off] of [["sdAll", false], ["sdNone", true]]) {
+    $(id).addEventListener("click", once(id, async () => {
+      const serials = (view.spread?.plan?.devices || []).map((d) => d.serial);
+      if (!serials.length) return;
+      if (await saveSpreadRow(serials, { off })) refreshSpread();
+    }));
+  }
+
+  $("sdStart").addEventListener("click", once("sdStart", async () => {
+    const got = await api("/api/post", { method: "POST", body: { act: "run" } });
+    if (!got.ok) { toast(got.error, true); return; }
+    toast("เริ่มคิวโพสต์แล้ว");
+  }));
+
+  $("sdRun").addEventListener("click", once("sdRun", async () => {
+    const plan = view.spread?.plan;
+    if (!plan?.total) { toast("ยังไม่มีงานให้กระจาย", true); return; }
+    const phones = plan.devices.filter((d) => d.add).length;
+    const ok = await askConfirm(`กระจาย ${plan.total} คลิปเข้า ${phones} เครื่อง?`, {
+      say: `${DEST_LABEL[plan.dest] || plan.dest} · ${SPREAD_MODE_LABEL[plan.mode] || plan.mode}`,
+      note: "เพิ่มเข้าคิวโพสต์เท่านั้น — ไฟล์จะถูกส่งเข้าเครื่องตอนงานนั้นถึงคิว",
+      tone: "info",
+      ok: "กระจายงาน",
+    });
+    if (!ok) return;
+    const got = await api("/api/post", { method: "POST", body: { act: "spread", ...spreadForm() } });
+    if (!got.ok) { toast(got.error, true); return; }
+    toast(`กระจายแล้ว ${got.added} คลิป → ${got.devices} เครื่อง`);
+    refreshSpread();
+  }));
+}
+
+// ──────────────────────────────────────── Post Video (Shopee · TikTok · Web)
+// Three pages, one implementation. They differ in exactly two ways — which
+// destination a job carries, and whether it needs a phone — so they are driven
+// from this table rather than copied three times. Copying them is how the Shopee
+// page ends up with a fix the TikTok page never got.
+
+// Only TikTok Web is left on the old table-driven layout. Both PHONE pages moved
+// to renderPhonePost; this one stays because it drives Chrome, not a phone, and
+// the device grid that page is built around would be empty on it.
+const POST_PAGES = {
+  postWeb: { dest: "tiktokWeb", device: false, title: "TikTok Web" },
+};
+
+const POST_STATUS_META = {
+  queued: { label: "รอคิว", cls: "" },
+  running: { label: "กำลังทำ", cls: "busy" },
+  done: { label: "เสร็จ", cls: "ok" },
+  failed: { label: "ล้มเหลว", cls: "bad" },
+  cancelled: { label: "ยกเลิก", cls: "" },
+  // Deliberately its own state, not a failure — retrying changes nothing until a
+  // person does something at the device. See server/store.mjs POST_STATUS.
+  attention: { label: "ต้องให้คนจัดการ", cls: "warn" },
+};
+
+function postJobsFor(dest) {
+  return (state?.post?.jobs || []).filter((j) => j.dest === dest);
+}
+
+function renderPostPage(key) {
+  const cfg = POST_PAGES[key];
+  if (!cfg || !$(`${key}Queue`)) return;
+  const jobs = postJobsFor(cfg.dest);
+
+  // ── the queue ──
+  $(`${key}Head`).textContent = `คิวโพสต์ · ${jobs.length}`
+    + (jobs.filter((j) => j.status === "queued").length ? ` · รอ ${jobs.filter((j) => j.status === "queued").length}` : "");
+
+  const busy = (state?.post?.runner?.running || []).length;
+  const runBtn = $(`${key}Run`);
+  runBtn.textContent = busy ? "หยุด" : "เริ่ม";
+  runBtn.classList.toggle("btn-danger", Boolean(busy));
+  runBtn.classList.toggle("btn-primary", !busy);
+
+  if (!jobs.length) {
+    $(`${key}Queue`).innerHTML = `<div class="empty">ยังไม่มีงานโพสต์<br />เลือกวิดีโอทางขวาแล้วกด "เพิ่มเข้าคิว"</div>`;
+    $(`${key}Pager`).classList.add("hidden");
+  } else {
+    const shown = renderPager(`${key}Pager`, jobs.length, () => renderPostPage(key), `${key}Queue`);
+    $(`${key}Queue`).innerHTML = `<table class="acct-table">
+      <thead><tr>
+        <th>วิดีโอ</th>
+        ${cfg.device ? '<th style="width:140px">เครื่อง</th>' : ""}
+        <th style="width:140px">สถานะ</th>
+        <th>หมายเหตุ</th>
+        <th style="width:120px"></th>
+      </tr></thead>
+      <tbody>${jobs.slice(shown.from, shown.to).map((j) => {
+        const meta = POST_STATUS_META[j.status] || { label: j.status, cls: "" };
+        const dev = (state?.adb?.devices || []).find((d) => d.serial === j.serial);
+        return `<tr data-pj="${esc(j.id)}">
+          <td><div class="who"><span>
+            <b>${esc(j.title)}</b><small>${esc(j.videoId)}</small>
+          </span></div></td>
+          ${cfg.device ? `<td class="mono">${esc(dev?.name || j.serial || "—")}</td>` : ""}
+          <td><span class="acct-badge ${meta.cls === "ok" ? "ok" : meta.cls === "bad" || meta.cls === "warn" ? "bad" : ""}">
+            ${meta.cls === "ok" || meta.cls === "bad" || meta.cls === "warn" ? '<i class="dot"></i>' : ""}${esc(meta.label)}</span></td>
+          <td class="mono" style="white-space:normal">${esc(j.note || "")}</td>
+          <td><div class="row-act">
+            ${j.status === "running"
+              ? `<button type="button" class="btn btn-sm btn-danger" data-act="cancel">ยกเลิก</button>`
+              : j.status === "queued"
+                ? `<button type="button" class="btn btn-sm" data-act="cancel">เอาออก</button>`
+                : `<button type="button" class="btn btn-sm" data-act="retry">ทำใหม่</button>`}
+            <button type="button" class="btn btn-sm btn-danger" data-act="remove">ลบ</button>
+          </div></td>
+        </tr>`;
+      }).join("")}</tbody></table>`;
+
+    for (const row of $(`${key}Queue`).querySelectorAll("[data-pj]")) {
+      const id = row.dataset.pj;
+      for (const btn of row.querySelectorAll("[data-act]")) {
+        btn.addEventListener("click", guard(async () => {
+          const act = btn.dataset.act;
+          if (act === "remove") {
+            await api("/api/post", { method: "POST", body: { act: "remove", ids: [id] } });
+            return;
+          }
+          const got = await api("/api/post", { method: "POST", body: { act, id } });
+          if (!got.ok) toast(act === "cancel" ? "ยกเลิกไม่ได้ตอนนี้" : "สั่งทำใหม่ไม่ได้", true);
+        }));
+      }
+    }
+  }
+
+  // ── the form ──
+  const videoSel = $(`${key}Video`);
+  const videos = view.library.videos || [];
+  // Rebuild only when the underlying list changed — this runs on every state push
+  // and rewriting the <select> would drop the operator's selection mid-click.
+  const sig = videos.map((v) => v.id).join("|");
+  if (videoSel.dataset.sig !== sig) {
+    const picked = new Set([...videoSel.selectedOptions].map((o) => o.value));
+    videoSel.innerHTML = videos.length
+      ? videos.map((v) => {
+        const went = v.posted?.[cfg.dest];
+        return `<option value="${esc(v.id)}" ${picked.has(v.id) ? "selected" : ""}>`
+          + `${esc(v.title || v.name)}${went ? "  ✓ โพสต์แล้ว" : ""}</option>`;
+      }).join("")
+      : `<option value="" disabled>ยังไม่มีวิดีโอ — เจนหรือ merge ก่อน</option>`;
+    videoSel.dataset.sig = sig;
+  }
+  $(`${key}VideoHint`).textContent = videos.length
+    ? `มี ${videos.length} ไฟล์ · เลือกได้หลายไฟล์ (Ctrl / Shift)`
+    : 'ยังไม่มีวิดีโอ — ไปหน้า Manage Video เพื่อดูโฟลเดอร์';
+
+  if (cfg.device) {
+    const devSel = $(`${key}Device`);
+    const rows = (state?.adb?.devices || []).filter((d) => d.registered);
+    const dsig = rows.map((d) => `${d.serial}:${d.online}:${d.paused}`).join("|");
+    if (devSel.dataset.sig !== dsig) {
+      const was = devSel.value;
+      devSel.innerHTML = rows.length
+        ? rows.map((d) => `<option value="${esc(d.serial)}" ${d.online && !d.paused ? "" : "disabled"}>`
+          + `${esc(d.name)}${d.paused ? " (หยุดรับงาน)" : d.online ? "" : " (ไม่ได้ต่อ)"}</option>`).join("")
+        : `<option value="" disabled>ยังไม่มีเครื่อง</option>`;
+      if (was && rows.some((d) => d.serial === was)) devSel.value = was;
+      devSel.dataset.sig = dsig;
+    }
+    const usable = rows.filter((d) => d.online && !d.paused).length;
+    $(`${key}DeviceHint`).textContent = rows.length
+      ? `พร้อมรับงาน ${usable} จาก ${rows.length} เครื่อง`
+      : 'ยังไม่มีเครื่อง — ไปหน้า Manage Device แล้วกด "สแกนเครื่อง"';
+  }
+
+  const canAdd = videoSel.selectedOptions.length > 0
+    && (!cfg.device || ($(`${key}Device`).value && !$(`${key}Device`).selectedOptions[0]?.disabled));
+  $(`${key}Add`).disabled = !canAdd;
+}
+
+// ─────────────────────── Post Video Shopee + TikTok (handoff screen 5)
+// Devices are the page and the rail holds the settings and the queue.
+//
+// ONE renderer for BOTH pages. They are the same screen pointed at a different
+// destination, and the version where each had its own copy is exactly how the
+// Shopee page ends up with a fix the TikTok page never got. Everything that
+// genuinely differs is in PHONE_POST below.
+//
+// One thing the handoff's mock does not have to answer and this does: where the
+// clips come from. Its model allocates them to phones on another screen. GenClip
+// has no allocation step, so the choice is made here — tick phones, tick clips,
+// press ส่งงานโพสต์.
+//
+// (TikTok Web keeps the older table layout: it drives Chrome, has no phones, and
+// a grid of device cards would be a grid of nothing.)
+
+const PHONE_POST = {
+  postShopee: {
+    prefix: "ps",
+    dest: "shopee",
+    // ref9: Shopee's caption box cuts at 150 and does it silently.
+    capMax: 150,
+    foot: "ขับแอป Shopee (com.shopee.th) ผ่าน ADB — อ้างอิง ref9",
+  },
+  postTiktok: {
+    prefix: "pt",
+    dest: "tiktok",
+    capMax: 2200,
+    foot: "ขับแอป TikTok (com.ss.android.ugc.trill) ผ่าน ADB — อ้างอิง ref8",
+  },
+};
+
+const PS_STATE = {
+  queued: { label: "รอคิว", cls: "wait" },
+  running: { label: "กำลังโพสต์", cls: "busy" },
+  done: { label: "สำเร็จ", cls: "ok" },
+  failed: { label: "ล้มเหลว", cls: "bad" },
+  cancelled: { label: "ยกเลิก", cls: "" },
+  attention: { label: "ต้องให้คนจัดการ", cls: "bad" },
+};
+
+function psJobs(dest) {
+  return (state?.post?.jobs || []).filter((j) => j.dest === dest);
+}
+
+/** What each phone is doing right now, from the queue rather than from adb: adb
+ *  can say a phone is online while this app has nothing for it. */
+function psDeviceWork(serial, dest) {
+  const mine = psJobs(dest).filter((j) => j.serial === serial);
+  const running = mine.find((j) => j.status === "running");
+  const queued = mine.filter((j) => j.status === "queued").length;
+  const attention = mine.some((j) => j.status === "attention" || j.status === "failed");
+  return { running, queued, attention };
+}
+
+function psRestingSeconds(serial) {
+  const lane = `adb:${serial}`;
+  const r = (state?.post?.runner?.resting || []).find((x) => x.lane === lane);
+  return r ? r.secondsLeft : 0;
+}
+
+function renderPhonePost(key) {
+  const cfg = PHONE_POST[key];
+  const id = (x) => cfg.prefix + x;
+  if (!cfg || !$(id("Devices"))) return;
+  const picked = view.phonePicked[key];
+  const devices = devRows().filter((d) => d.registered);
+  const jobs = psJobs(cfg.dest);
+
+  // ── the device grid ──
+  let online = 0;
+  let posting = 0;
+  let offline = 0;
+  const cards = devices.map((d) => {
+    const work = psDeviceWork(d.serial, cfg.dest);
+    const rest = psRestingSeconds(d.serial);
+    let cls = "s-off";
+    let label = "offline";
+    if (!d.online) { cls = "s-bad"; label = "offline"; offline += 1; }
+    else if (work.running) { cls = "s-busy"; label = "posting"; posting += 1; }
+    else if (d.paused) { cls = ""; label = "หยุดรับงาน"; online += 1; }
+    else if (work.attention) { cls = "s-bad"; label = "ต้องดูที่เครื่อง"; online += 1; }
+    else if (rest) { cls = "s-busy"; label = `พัก ${Math.ceil(rest / 60)} นาที`; online += 1; }
+    else { cls = "s-ok"; label = "idle"; online += 1; }
+
+    const usable = d.online && !d.paused;
+    const on = picked.has(d.serial);
+    // Progress is the phone's own queue burning down, not one job's progress —
+    // the runner reports steps as text, not as a percentage, so a per-job bar
+    // would be a number invented to fill the space.
+    const mine = jobs.filter((j) => j.serial === d.serial);
+    const finished = mine.filter((j) => ["done", "failed", "cancelled"].includes(j.status)).length;
+    const pct = mine.length ? Math.round((finished / mine.length) * 100) : 0;
+
+    return `<button type="button" class="devcard ${cls} ${on ? "on" : ""} ${usable ? "" : "dead"}"
+        data-dev="${esc(d.serial)}" ${usable ? "" : "disabled"}
+        title="${esc(usable ? "" : d.paused ? "เครื่องนี้หยุดรับงานอยู่" : "เครื่องนี้ไม่ได้ต่ออยู่")}">
+      <span class="top"><i></i><b>${esc(d.name || d.serial)}</b><small>#${devices.indexOf(d) + 1}</small></span>
+      <span class="sn">${esc(d.serial)}</span>
+      <span class="row"><span>${esc(label)}</span><small>${work.queued} คลิป</small></span>
+      <span class="bar"><b style="width:${pct}%"></b></span>
+    </button>`;
+  });
+
+  $(id("Head")).textContent = devices.length
+    ? `เครื่องที่เชื่อมต่อ · ${online} online / ${posting} posting / ${offline} offline`
+    : "เครื่องที่เชื่อมต่อ";
+  $(id("Devices")).innerHTML = devices.length
+    ? cards.join("")
+    : `<div class="empty" style="grid-column:1/-1">ยังไม่มีเครื่องในทะเบียน<br />ไปหน้า จัดการ ADB แล้วกด "สแกนเครื่อง"</div>`;
+
+  for (const card of $(id("Devices")).querySelectorAll("[data-dev]")) {
+    card.addEventListener("click", () => {
+      const serial = card.dataset.dev;
+      if (picked.has(serial)) picked.delete(serial); else picked.add(serial);
+      renderPhonePost(key);
+    });
+  }
+
+  // ── the rail form ──
+  const videos = view.library.videos || [];
+  const sel = $(id("Video"));
+  const sig = videos.map((v) => v.id).join("|");
+  if (sel.dataset.sig !== sig) {
+    const keep = new Set([...sel.selectedOptions].map((o) => o.value));
+    sel.innerHTML = videos.length
+      ? videos.map((v) => `<option value="${esc(v.id)}" ${keep.has(v.id) ? "selected" : ""}>`
+        + `${esc(v.title || v.name)}${postedTo(v, cfg.dest) ? "  ✓ โพสต์แล้ว" : ""}</option>`).join("")
+      : `<option value="" disabled>ยังไม่มีวิดีโอ</option>`;
+    sel.dataset.sig = sig;
+  }
+  const pickedVideos = [...sel.selectedOptions].map((o) => o.value).filter(Boolean);
+  $(id("VideoHint")).textContent = videos.length
+    ? `เลือกแล้ว ${pickedVideos.length} จาก ${videos.length}`
+    : "ไปหน้า Manage VDO ก่อน";
+
+  const spacing = state?.settings?.post?.spacing || "none";
+  if ($(id("Spacing")).value !== spacing && document.activeElement !== $(id("Spacing"))) {
+    $(id("Spacing")).value = spacing;
+  }
+  $(id("CapCount")).textContent = `${$(id("Caption")).value.length} / ${cfg.capMax}`;
+
+  // ส่งงานโพสต์ needs both halves. Saying which half is missing beats a disabled
+  // button with no explanation.
+  const btn = $(id("Send"));
+  const needDev = picked.size === 0;
+  const needVid = pickedVideos.length === 0;
+  btn.disabled = needDev || needVid;
+  btn.title = needDev && needVid ? "เลือกเครื่องและวิดีโอก่อน"
+    : needDev ? "เลือกเครื่องที่จะโพสต์ก่อน (กดที่การ์ดเครื่อง)"
+      : needVid ? "เลือกวิดีโอก่อน" : "";
+  btn.textContent = btn.disabled ? "ส่งงานโพสต์"
+    : `ส่งงานโพสต์ · ${pickedVideos.length * picked.size} งาน`;
+
+  const busy = (state?.post?.runner?.running || []).length;
+  $(id("Stop")).disabled = !busy && !state?.post?.runner?.draining;
+
+  // ── the queue ──
+  $(id("QueueCount")).textContent = `${jobs.length} งาน`;
+  if (!jobs.length) {
+    $(id("Queue")).innerHTML = `<div class="empty">ยังไม่มีงานโพสต์<br />${esc(cfg.foot)}</div>`;
+    return;
+  }
+  const devName = (s) => devRows().find((d) => d.serial === s)?.name || s || "—";
+  $(id("Queue")).innerHTML = jobs.map((j) => {
+    const meta = PS_STATE[j.status] || { label: j.status, cls: "" };
+    const when = j.endedAt || j.startedAt || j.at;
+    const canRetry = ["failed", "attention", "cancelled", "done"].includes(j.status);
+    return `<div class="pq-row" data-pj="${esc(j.id)}">
+      <span>
+        <strong title="${esc(j.title)}">${esc(j.title)}</strong>
+        <small>${esc(devName(j.serial))}${when ? ` · ${clock(when)}` : ""}</small>
+      </span>
+      <span style="display:flex;align-items:center">
+        <span class="pq-state ${meta.cls}"><i></i>${esc(meta.label)}</span>
+        ${j.status === "running" || j.status === "queued"
+          ? `<button type="button" class="btn btn-sm" data-act="cancel">${j.status === "running" ? "ยกเลิก" : "เอาออก"}</button>`
+          : canRetry ? `<button type="button" class="btn btn-sm" data-act="retry">ทำใหม่</button>` : ""}
+      </span>
+      ${j.note ? `<span class="pq-note">${esc(j.note)}</span>` : ""}
+    </div>`;
+  }).join("");
+
+  for (const row of $(id("Queue")).querySelectorAll("[data-pj]")) {
+    const id = row.dataset.pj;
+    for (const b of row.querySelectorAll("[data-act]")) {
+      b.addEventListener("click", guard(async () => {
+        const got = await api("/api/post", { method: "POST", body: { act: b.dataset.act, id } });
+        if (!got.ok) toast(b.dataset.act === "cancel" ? "ยกเลิกไม่ได้ตอนนี้" : "สั่งทำใหม่ไม่ได้", true);
+      }));
+    }
+  }
+}
+
+function wirePhonePost(key) {
+  const cfg = PHONE_POST[key];
+  const id = (x) => cfg.prefix + x;
+  const picked = view.phonePicked[key];
+  if (!$(id("Send"))) return;
+
+  $(id("Video")).addEventListener("change", () => renderPhonePost(key));
+  $(id("Caption")).addEventListener("input", () => {
+    $(id("CapCount")).textContent = `${$(id("Caption")).value.length} / ${cfg.capMax}`;
+  });
+
+  // The spacing is ONE setting shared by both pages, not one per destination:
+  // it is a property of the phone's rest, and a phone does not know which page
+  // queued the job it just finished.
+  $(id("Spacing")).addEventListener("change", guard(async () => {
+    await api("/api/settings", {
+      method: "POST",
+      body: { post: { ...(state?.settings?.post || {}), spacing: $(id("Spacing")).value } },
+    });
+  }));
+
+  $(id("Refresh")).addEventListener("click", once(id("Refresh"), async () => {
+    const got = await api("/api/devices", { method: "POST", body: { act: "scan" } });
+    if (!got.ok) { toast(got.error, true); return; }
+    toast(`เจอ ${got.found} เครื่อง`);
+  }));
+
+  $(id("Send")).addEventListener("click", once(id("Send"), async () => {
+    const ids = [...$(id("Video")).selectedOptions].map((o) => o.value).filter(Boolean);
+    const serials = [...picked];
+    if (!ids.length || !serials.length) return;
+
+    // One request per phone. The queue endpoint takes a single serial, and
+    // fanning out here keeps the server free of a batching rule that only this
+    // page would ever use.
+    let added = 0;
+    for (const serial of serials) {
+      const got = await api("/api/post", {
+        method: "POST",
+        body: {
+          act: "queue",
+          dest: cfg.dest,
+          ids,
+          serial,
+          caption: $(id("Caption")).value.trim(),
+          // Opt-in, always. Nothing here posts by itself unless this says so.
+          finalize: $(id("Finalize")).value === "post" ? "post" : "",
+        },
+      });
+      if (!got.ok) { toast(got.error, true); return; }
+      added += got.added || 0;
+    }
+    toast(`เพิ่มเข้าคิว ${added} งาน · ${serials.length} เครื่อง`);
+    // The queue now owns the choice; leaving the phones ticked invites a second
+    // press that silently doubles the batch.
+    picked.clear();
+    renderPhonePost(key);
+  }));
+
+  $(id("TestOne")).addEventListener("click", once(id("TestOne"), async () => {
+    const ids = [...$(id("Video")).selectedOptions].map((o) => o.value).filter(Boolean);
+    const serial = [...picked][0] || devRows().find((d) => d.registered && d.online && !d.paused)?.serial;
+    if (!serial) { toast("ยังไม่มีเครื่องที่พร้อมรับงาน", true); return; }
+    if (!ids.length) { toast("เลือกวิดีโอก่อน 1 ไฟล์", true); return; }
+    // Deliberately never finalises, whatever the dropdown says: this is the run
+    // you do to find out whether the selectors still match, and it should never
+    // be the run that puts something public.
+    const got = await api("/api/post", {
+      method: "POST",
+      body: { act: "queue", dest: cfg.dest, ids: [ids[0]], serial, caption: $(id("Caption")).value.trim(), finalize: "" },
+    });
+    if (!got.ok) { toast(got.error, true); return; }
+    await api("/api/post", { method: "POST", body: { act: "run" } });
+    toast(`ทดสอบกับ ${devRows().find((d) => d.serial === serial)?.name || serial} — หยุดที่หน้าโพสต์เสมอ`);
+  }));
+
+  $(id("Stop")).addEventListener("click", once(id("Stop"), async () => {
+    await api("/api/post", { method: "POST", body: { act: "stop" } });
+    toast("สั่งหยุดแล้ว");
+  }));
+
+  $(id("Clear")).addEventListener("click", once(id("Clear"), async () => {
+    const got = await api("/api/post", {
+      method: "POST",
+      // "Finished" excludes `attention` on purpose: those still need a human and
+      // clearing them away is how the operator loses the list of what to fix.
+      body: { act: "clear", statuses: ["done", "failed", "cancelled"] },
+    });
+    toast(got.removed ? `ล้างแล้ว ${got.removed} งาน` : "ไม่มีงานที่จบแล้ว");
+  }));
+}
+
+function renderPostPages() {
+  for (const key of Object.keys(POST_PAGES)) renderPostPage(key);
+  for (const key of Object.keys(PHONE_POST)) renderPhonePost(key);
+}
+
+function wirePostPages() {
+  for (const [key, cfg] of Object.entries(POST_PAGES)) {
+    if (!$(`${key}Add`)) continue;
+
+    $(`${key}Video`).addEventListener("change", () => renderPostPage(key));
+    if (cfg.device) $(`${key}Device`).addEventListener("change", () => renderPostPage(key));
+
+    $(`${key}Add`).addEventListener("click", once(`${key}Add`, async () => {
+      const ids = [...$(`${key}Video`).selectedOptions].map((o) => o.value).filter(Boolean);
+      if (!ids.length) return;
+      const got = await api("/api/post", {
+        method: "POST",
+        body: {
+          act: "queue",
+          dest: cfg.dest,
+          ids,
+          serial: cfg.device ? $(`${key}Device`).value : "",
+          caption: $(`${key}Caption`).value.trim(),
+          // Opt-in, always. The checkbox is the only thing that turns staging into
+          // posting, on every destination.
+          finalize: $(`${key}AutoPost`).checked ? "post" : "",
+        },
+      });
+      if (!got.ok) { toast(got.error, true); return; }
+      toast(`เพิ่มเข้าคิว ${got.added} งาน`);
+      $(`${key}Caption`).value = "";
+    }));
+
+    $(`${key}Run`).addEventListener("click", once(`${key}Run`, async () => {
+      const busy = (state?.post?.runner?.running || []).length;
+      await api("/api/post", { method: "POST", body: { act: busy ? "stop" : "run" } });
+      toast(busy ? "สั่งหยุดแล้ว" : "เริ่มทำคิวโพสต์");
+    }));
+
+    $(`${key}Clear`).addEventListener("click", once(`${key}Clear`, async () => {
+      const got = await api("/api/post", {
+        method: "POST",
+        // "Finished" excludes `attention` on purpose: those still need a human and
+        // clearing them away is how the operator loses the list of what to fix.
+        body: { act: "clear", statuses: ["done", "failed", "cancelled"] },
+      });
+      toast(got.removed ? `ล้างแล้ว ${got.removed} งาน` : "ไม่มีงานที่จบแล้ว");
+    }));
+  }
+}
+
 // ───────────────────────────────────────────────────────── ดึงคลิปรีวิว
 // Keyword list + conditions -> autosearch -> a queue of product cards -> one
 // pull per card, each finishing as a log js entry with a caption ready for the
@@ -1424,6 +3256,7 @@ const CLIP_FIELDS = [
   ["fMinComm", "minCommission", "num"], ["fMinSold", "minMonthlySold", "num"],
   ["fMinPrice", "minPrice", "num"], ["cMaxPrice", "maxPrice", "num"],
   ["cMinRating", "minRating", "num"], ["fVideoCount", "videoCount", "num"],
+  ["fMaxPerKw", "maxPerKeyword", "num"],
   ["fDelayMin", "delayMin", "num"],
   ["fDelayMax", "delayMax", "num"],
   ["fExtraComm", "onlyExtraComm", "bool"], ["fMall", "onlyMall", "bool"],
@@ -1525,7 +3358,10 @@ function renderClips() {
       ? `ใช้ ${unique} บรรทัดนี้เป็นแนวให้ AI — คำค้นจริง AI จะคิดเองครั้งละ ${cfg.aiBatchSize || 20} คำ`
       : "ปล่อยว่างได้ — AI จะคละหมวดสินค้าขายดีให้เอง")
     : words.length
-      ? `${unique} คำค้น${words.length !== unique ? ` (ซ้ำ ${words.length - unique} ตัด)` : ""} · เข้าคิวทุกตัวที่ผ่านเงื่อนไข`
+      ? `${unique} คำค้น${words.length !== unique ? ` (ซ้ำ ${words.length - unique} ตัด)` : ""} · ${
+        Number(cfg.maxPerKeyword) > 0
+          ? `เข้าคิวคำละไม่เกิน ${Number(cfg.maxPerKeyword)} สินค้า`
+          : "เข้าคิวทุกตัวที่ผ่านเงื่อนไข"}`
       : "ยังไม่ได้ใส่คำค้น";
   $("clipSeenCount").textContent = cs.seen ?? 0;
 
@@ -2216,7 +4052,12 @@ async function productAction(act, group) {
     // Clear the failed job first, or the card would keep reporting the old
     // failure beside a job that is now running.
     if (card.job) await api("/api/merge/jobs", { method: "DELETE", body: { ids: [card.job.id] } });
-    await api("/api/merge/start", { method: "POST", body: { clipIds: card.clipIds } });
+    // Carry the caption box along on a retry too. The new job is a replacement for
+    // the failed one, and a replacement that quietly posts without a caption is a
+    // worse outcome than the failure was.
+    await api("/api/merge/start", {
+      method: "POST", body: { clipIds: card.clipIds, caption: $("mergeCaption").value.trim() },
+    });
     toast(`เริ่ม merge ใหม่: ${card.title.slice(0, 30)}`);
   }
 }
@@ -2230,8 +4071,151 @@ function renderMergeJobs() {
 }
 
 // ───────────────────────────────────────────────────────── setting prompt
+const FLOW_PROMPT_BLOCKS = [
+  { key: "imageContentPrompt", label: "รูปแบบภาพ", group: "image", rows: 10 },
+  { key: "imageTextPrompt", label: "Text สำหรับโหมดมีข้อความ", group: "image", rows: 7 },
+  { key: "imageMandatoryPrompt", label: "ส่วนข้อห้าม", group: "image", rows: 4 },
+  { key: "textRulesPrompt", label: "1. ชุดตัวหนังสือ", group: "video", rows: 3 },
+  { key: "speechRulesPrompt", label: "2. ชุดบทพูด", group: "video", rows: 7 },
+  { key: "extraPrompt", label: "3. ชุดข้อห้าม", group: "video", rows: 4 },
+];
+
+function promptBlockDefault(key) {
+  if (key === "imageContentPrompt") return defaultImageStylePrompt();
+  if (key === "imageTextPrompt") return defaultImageTextPrompt();
+  if (key === "imageMandatoryPrompt") return defaultImageMandatoryPrompt();
+  if (key === "textRulesPrompt") return defaultTextRulesPrompt(draft.textMode);
+  if (key === "speechRulesPrompt") return defaultSpeechRulesPrompt(draft.videoModel);
+  return DEFAULT_MANDATORY_PROMPT;
+}
+
+function flowPromptState(value) {
+  if (value === PROMPT_OMITTED) return ["omitted", "ว่าง — ไม่ส่งชุดนี้"];
+  if (String(value || "").trim()) return ["custom", "กำหนดเอง"];
+  return ["default", "Default ปัจจุบัน"];
+}
+
+function renderPromptEditor() {
+  for (const group of ["image", "video"]) {
+    const root = $(group === "image" ? "imagePromptSets" : "videoPromptSets");
+    root.replaceChildren();
+    for (const block of FLOW_PROMPT_BLOCKS.filter((item) => item.group === group)) {
+      const field = document.createElement("div");
+      field.className = "flow-prompt-field";
+      const head = document.createElement("div");
+      head.className = "flow-prompt-head";
+      const label = document.createElement("strong");
+      label.textContent = block.label;
+      const badge = document.createElement("span");
+      badge.className = "flow-prompt-state";
+      const reset = document.createElement("button");
+      reset.type = "button";
+      reset.className = "btn btn-sm";
+      reset.textContent = "↶ กลับ Default";
+      const textarea = document.createElement("textarea");
+      textarea.className = "prompt-template-editor";
+      textarea.rows = block.rows;
+      textarea.maxLength = 5000;
+      textarea.spellcheck = false;
+      textarea.setAttribute("aria-label", block.label);
+      const display = () => {
+        const value = draft[block.key];
+        textarea.value = value === PROMPT_OMITTED ? "" : value || promptBlockDefault(block.key);
+        const [state, text] = flowPromptState(value);
+        badge.dataset.state = state;
+        badge.textContent = text;
+      };
+      display();
+      textarea.addEventListener("input", () => {
+        draft[block.key] = textarea.value.trim() ? textarea.value : PROMPT_OMITTED;
+        const [state, text] = flowPromptState(draft[block.key]);
+        badge.dataset.state = state;
+        badge.textContent = text;
+        markDirty();
+        schedulePreview();
+      });
+      reset.addEventListener("click", () => {
+        draft[block.key] = "";
+        display();
+        markDirty();
+        schedulePreview();
+      });
+      head.append(label, badge, reset);
+      field.append(head, textarea);
+      if (block.key === "imageTextPrompt") {
+        const note = document.createElement("p");
+        note.className = "hint";
+        note.textContent = "ใช้เฉพาะฉากแรกเมื่อเลือกโหมดมีข้อความ";
+        field.append(note);
+      }
+      root.append(field);
+    }
+  }
+
+  const root = $("sceneVideoPromptEditor");
+  root.replaceChildren();
+  const mode = draft.sceneMode === "extended" ? "continuous" : "independent";
+  for (let index = 0; index < draft.scenes.length; index += 1) {
+    const field = document.createElement("div");
+    field.className = "flow-prompt-field";
+    const head = document.createElement("div");
+    head.className = "flow-prompt-head";
+    const label = document.createElement("strong");
+    const suffix = mode === "continuous"
+      ? index === 0 ? " · Original" : " · Extended ครั้งที่ " + index
+      : "";
+    label.textContent = "Prompt วิดีโอฉาก " + (index + 1) + suffix;
+    const badge = document.createElement("span");
+    badge.className = "flow-prompt-state";
+    const reset = document.createElement("button");
+    reset.type = "button";
+    reset.className = "btn btn-sm";
+    reset.textContent = "↶ กลับ Default";
+    const textarea = document.createElement("textarea");
+    textarea.className = "prompt-template-editor";
+    textarea.maxLength = 5000;
+    textarea.spellcheck = false;
+    textarea.setAttribute("aria-label", label.textContent);
+    const defaultText = () => defaultSceneVideoInstruction({
+      sceneIndex: index, sceneCount: draft.scenes.length,
+      sceneMode: mode, videoModel: draft.videoModel,
+    });
+    // Sized to the default so no scene's block is clipped out of view.
+    textarea.rows = Math.max(5, defaultText().split("\n").length + 1);
+    const display = () => {
+      const value = draft.sceneVideoPrompts[index] || "";
+      textarea.value = value || defaultText();
+      badge.dataset.state = value ? "custom" : "default";
+      badge.textContent = value ? "กำหนดเอง" : "Default ปัจจุบัน";
+    };
+    display();
+    textarea.addEventListener("input", () => {
+      draft.sceneVideoPrompts[index] = textarea.value.trim() ? textarea.value : "";
+      badge.dataset.state = draft.sceneVideoPrompts[index] ? "custom" : "default";
+      badge.textContent = draft.sceneVideoPrompts[index] ? "กำหนดเอง" : "Default ปัจจุบัน";
+      markDirty();
+      schedulePreview();
+    });
+    reset.addEventListener("click", () => {
+      draft.sceneVideoPrompts[index] = "";
+      display();
+      markDirty();
+      schedulePreview();
+    });
+    head.append(label, badge, reset);
+    field.append(head, textarea);
+    root.append(field);
+  }
+}
+
 function loadDraft(preset) {
   draft = JSON.parse(JSON.stringify(preset));
+  Object.assign(draft, promptSetsFrom(draft));
+  draft.sceneVideoPrompts = Array.isArray(draft.sceneVideoPrompts)
+    ? draft.sceneVideoPrompts.slice(0, 10).map((value) => String(value || "")) : [];
+  draft.scenes = draft.scenes || [];
+  for (const key of ["autotikPromptOverrides", "imagePromptTemplate",
+    "videoPromptTemplate", "extendedVideoPromptTemplate", "characterPromptTemplate"]) delete draft[key];
   draftDirty = false;
   renderPresetEditor();
   refreshPreview();
@@ -2296,7 +4280,7 @@ function renderPresetEditor() {
   $("concurrency").value = draft.concurrency;
   $("concurrency").max = cat.maxConcurrency;
   $("sceneCount").value = draft.scenes.length;
-  $("sceneCount").max = MAX_SCENES;
+  $("sceneCount").max = sceneCap();
 
   const model = videoModel(draft.videoModel);
   const secs = modelSeconds(draft.videoModel);
@@ -2308,24 +4292,54 @@ function renderPresetEditor() {
     ? "I2V — สร้างภาพเฟรมแรกก่อน แล้วต่อเป็นวิดีโอ"
     : "R2V — ส่งรูปอ้างอิงเข้าวิดีโอตรงๆ";
   $("videoModelNote").textContent = `${secs} วินาที/ฉาก · ${model?.note || family}`;
+  // The mode changes how scenes are MADE, not how many there are or how long the
+  // result runs — 2 scenes is 2 x 8 = 16 seconds either way.
+  const sceneModes = state?.catalog?.sceneModes || [];
+  draft.sceneMode = fillSelect($("sceneMode"), sceneModes.map((m) => [m.id, m.label]),
+    draft.sceneMode === "extended" ? "extended" : "separate");
+  const maxExt = state?.catalog?.maxExtendedScenes || 3;
+  $("sceneModeNote").textContent = draft.sceneMode === "extended"
+    ? `ต่อจากคลิปก่อนหน้า คนและฉากเดิมทั้งคลิป · สูงสุด ${maxExt} ฉาก`
+    : "เจนแต่ละฉากแยกกันแล้วต่อไฟล์ตอนจบ — คนและฉากอาจไม่ตรงกันระหว่างฉาก";
   $("textModeNote").textContent = draft.textMode === "noText"
-    ? "ข้ามขั้นสร้างภาพ — ใช้รูปสินค้าต้นฉบับเป็นเฟรมแรก และห้ามข้อความบนจอ"
-    : "AI คิดหัวข้อโฆษณาลงบนภาพเฟรมแรก แล้วให้ข้อความคงอยู่ตลอดคลิป";
-  const safe = cat.concurrentSafeModels.includes(draft.videoModel);
-  $("concurrencyNote").textContent = Number(draft.concurrency) > 1 && !safe
-    ? `⚠ โมเดลนี้ใช้พร้อมกันหลายคิวไม่ได้ — เลือกได้เฉพาะ Omni Flash หรือ Veo 3.1 Lite ฟรี`
-    : `สูงสุด ${cat.maxConcurrency} งานพร้อมกัน`;
-  $("concurrencyNote").style.color = Number(draft.concurrency) > 1 && !safe ? "var(--danger-text)" : "";
+    ? "ไม่เพิ่มตัวหนังสือบนภาพ · ใช้ค่า Default ของ Prompt รูปแบบไม่มีข้อความ"
+    : "ข้อความอยู่บนภาพฉากแรก · ฉากถัดไปไม่มีตัวหนังสือ";
+  // No model is barred from running concurrently any more, so there is no warning
+  // to show — just the ceiling, and for I2V a note that each slot costs an extra
+  // image call. That is information, not a restriction: the operator decides.
+  const perSlot = model?.family === "i2v" ? " · I2V ใช้ 2 คำขอต่อสล็อต (สร้างภาพ + วิดีโอ)" : "";
+  $("concurrencyNote").textContent = `สูงสุด ${cat.maxConcurrency} งานพร้อมกัน${perSlot}`;
+  $("concurrencyNote").style.color = "";
 
+  renderPromptEditor();
   renderDirections();
-  $("extraPrompt").value = draft.extraPrompt || "";
   renderScenes();
   renderHead();
 }
 
+/** The character-mode cell. It sits in the same grid as the direction fields but
+ *  is NOT one of them — it lives on the preset, not in `direction`, because it
+ *  decides whether a generation step runs rather than what goes in a prompt.
+ *  Rendered first so it reads as the question the "Character" pick answers. */
+function characterModeCell() {
+  const modes = state?.catalog?.characterModes || [];
+  if (!modes.length) return "";
+  const value = draft.characterMode === "same" ? "same" : "random";
+  return `
+    <label class="field" data-role="charmode">
+      <small>หน้าตัวละคร</small>
+      <select data-role="charmode-pick">
+        ${modes.map((m) => `<option value="${esc(m.id)}"${m.id === value ? " selected" : ""}>${esc(m.label)}</option>`).join("")}
+      </select>
+      <span class="hint">${value === "same"
+    ? "เจนรูปตัวละคร 1 รูปก่อน แล้วทุกฉากอ้างอิงรูปนั้น — คนเดียวกันทั้งคลิป (+1 คำขอสร้างภาพต่องาน)"
+    : "แต่ละฉากเจนคนใหม่ ไม่การันตีว่าหน้าเหมือนกัน"}</span>
+    </label>`;
+}
+
 function renderDirections() {
   const grid = $("directionGrid");
-  grid.innerHTML = DIRECTION_FIELDS.map(([field, label]) => {
+  grid.innerHTML = characterModeCell() + DIRECTION_FIELDS.map(([field, label]) => {
     const value = draft.direction?.[field] ?? "";
     const custom = isCustomValue(value);
     const options = directionOptions(field);
@@ -2339,6 +4353,17 @@ function renderDirections() {
                placeholder="พิมพ์เอง…" value="${esc(custom ? customValueText(value) : "")}" />
       </label>`;
   }).join("");
+
+  const charMode = grid.querySelector('[data-role="charmode-pick"]');
+  if (charMode) {
+    charMode.addEventListener("change", () => {
+      draft.characterMode = charMode.value === "same" ? "same" : "random";
+      markDirty();
+      // Re-render rather than patch: the hint under the select depends on this pick.
+      renderDirections();
+      schedulePreview();
+    });
+  }
 
   for (const label of grid.querySelectorAll("[data-field]")) {
     const field = label.dataset.field;
@@ -2379,72 +4404,48 @@ function nextSceneRole() {
  * the server generates one image+video per entry — so this grows or trims the
  * list rather than storing a separate number that could disagree with it.
  *
- * Trimming drops scenes off the END, and confirms first if any of them has text
- * in it: typing guidance into four scenes and then losing three of them to a
- * mistyped digit is not something to do silently.
+ * Trimming drops scenes off the END.
  */
 async function setSceneCount(next) {
-  const want = Math.max(1, Math.min(MAX_SCENES, Math.round(Number(next) || 1)));
+  const want = Math.max(1, Math.min(sceneCap(), Math.round(Number(next) || 1)));
   const have = draft.scenes.length;
   if (want === have) return false;
 
   if (want < have) {
-    const dropped = draft.scenes.slice(want);
-    const withText = dropped.filter((s) => (s.text || "").trim()).length;
-    if (withText && !await askConfirm(`ลดเหลือ ${want} ฉาก?`, {
-      say: `ฉากท้าย ${dropped.length} ฉากจะถูกตัดทิ้ง`,
-      note: `ในนั้นมีข้อความที่พิมพ์ไว้แล้ว ${withText} ฉาก`,
-      ok: `ตัด ${dropped.length} ฉาก`,
-    })) {
-      $("sceneCount").value = have;   // put the box back to what the draft still holds
-      return false;
-    }
     draft.scenes.length = want;
   } else {
-    while (draft.scenes.length < want) draft.scenes.push({ role: nextSceneRole(), text: "" });
+    while (draft.scenes.length < want) draft.scenes.push({ role: nextSceneRole() });
   }
   markDirty();
   renderScenes();
+  renderPromptEditor();
   renderHead();
   refreshPreview();
   return true;
 }
 
 function renderScenes() {
-  const roles = state?.catalog?.sceneRoles || ["HOOK", "DEMO", "PROOF", "CTA"];
-  $("sceneCountLabel").textContent = draft.scenes.length;
   $("sceneCount").value = draft.scenes.length;
   // What the count actually costs, which is the number worth showing next to it:
   // every scene is its own clip, and they are concatenated at the end.
   const secs = modelSeconds(draft.videoModel);
   const credits = (videoModel(draft.videoModel)?.credits ?? 0) * draft.scenes.length;
-  $("sceneCountNote").textContent = draft.scenes.length === 1
+  if (draft.sceneMode === "extended" && draft.scenes.length > 1) {
+    // The guide's one hard rule: the last scene is always the closing template, so
+    // a two-scene video has no intermediate at all.
+    $("sceneCountNote").textContent =
+      `${draft.scenes.length} × ${secs} = ${draft.scenes.length * secs} วินาที · ต่อเนื่อง` +
+      `${credits ? ` · ${credits} เครดิต` : " · ฟรี"}`;
+  } else $("sceneCountNote").textContent = draft.scenes.length === 1
     ? `คลิปเดียว ${secs} วินาที · ข้ามขั้นต่อวิดีโอ${credits ? ` · ${credits} เครดิต` : " · ฟรี"}`
     : `${draft.scenes.length} × ${secs} = ${draft.scenes.length * secs} วินาที${credits ? ` · ${credits} เครดิต` : " · ฟรี"}`;
-  $("sceneList").innerHTML = draft.scenes.map((sc, i) => `
-    <div class="scene-row" data-scene="${i}">
-      <strong>${String(i + 1).padStart(2, "0")} ${esc(sc.role || roles[i] || "EXTRA")}</strong>
-      <textarea placeholder="แนวทางเฉพาะฉากนี้ (ไม่บังคับ)">${esc(sc.text || "")}</textarea>
-      <button type="button" class="del" title="ลบฉากนี้"${draft.scenes.length === 1 ? " disabled" : ""}>×</button>
-    </div>`).join("");
-
-  for (const row of $("sceneList").querySelectorAll(".scene-row")) {
-    const i = Number(row.dataset.scene);
-    row.querySelector("textarea").addEventListener("input", (e) => {
-      draft.scenes[i].text = e.target.value;
-      markDirty();
-      schedulePreview();
-    });
-    row.querySelector(".del").addEventListener("click", () => {
-      if (draft.scenes.length === 1) return;
-      draft.scenes.splice(i, 1);
-      markDirty();
-      renderScenes();
-      renderHead();
-      refreshPreview();
-    });
-  }
   renderPreviewSceneSelect();
+}
+
+function updateTestImageAvailability() {
+  const skipped = draft.sceneMode === "extended" && view.previewScene > 0;
+  $("testImage").disabled = skipped;
+  $("testImage").title = skipped ? "ฉากนี้ไม่มีขั้นสร้างรูป" : "ทดสอบสร้างรูปจาก Prompt ที่แก้ไข";
 }
 
 function renderPreviewSceneSelect() {
@@ -2452,9 +4453,10 @@ function renderPreviewSceneSelect() {
   view.previewScene = Math.min(view.previewScene, draft.scenes.length - 1);
   sel.innerHTML = draft.scenes.map((sc, i) => `<option value="${i}">${String(i + 1).padStart(2, "0")} ${esc(sc.role || "EXTRA")}</option>`).join("");
   sel.value = String(view.previewScene);
+  updateTestImageAvailability();
 }
 
-// The preview is a bridge round trip (it needs a real scanned product), so typing
+// The preview is a bridge round trip (uses a placeholder until a product is scanned), so typing
 // must not fire one per keystroke.
 let previewTimer = null;
 function schedulePreview() {
@@ -2465,15 +4467,10 @@ function schedulePreview() {
 async function refreshPreview() {
   if (view.page !== "prompt" || !draft) return;
   const products = state?.products || [];
-  if (!products.length) {
-    $("previewImagePrompt").textContent = "ยังไม่มีสินค้าในระบบ — สแกนสินค้าก่อนถึงจะพรีวิว prompt จริงได้";
-    $("previewVideoPrompt").textContent = "—";
-    $("previewVars").innerHTML = "";
-    return;
-  }
-  if (!products.some((p) => p.id === view.previewProductId)) {
+  if (products.length && !products.some((p) => p.id === view.previewProductId)) {
     view.previewProductId = products[Math.floor(Math.random() * products.length)].id;
   }
+  if (!products.length) view.previewProductId = "";
 
   // Push the draft first so the preview reflects unsaved edits — that is the whole
   // point of a live preview. The bridge builds it from the stored preset, so an
@@ -2489,17 +4486,23 @@ async function refreshPreview() {
         draft,
       },
     });
-    $("previewImagePrompt").textContent = out.imagePrompt || "โหมด \"ไม่มีข้อความ\" ข้ามขั้นสร้างภาพ — ไม่มี prompt ภาพ";
+    $("previewImagePrompt").textContent = out.imagePrompt
+      || (draft.sceneMode === "extended" && view.previewScene > 0
+        ? "ฉากต่อเนื่องใช้คลิปก่อนหน้า — ไม่มีขั้นสร้างภาพ"
+        : "ไม่มี Prompt รูป");
     $("previewVideoPrompt").textContent = out.videoPrompt || "—";
+    $("previewCharacterField").classList.toggle("hidden", !out.characterPrompt);
+    $("previewCharacterPrompt").textContent = out.characterPrompt || "—";
     const p = out.product || {};
     $("previewVars").innerHTML = [
       ["ชื่อสินค้า", p.name], ["ราคา", p.price], ["ความยาว", `${out.seconds}s`],
-      ["บทพูด", out.silent ? "ไม่มี" : "มี"], ["ข้อความบนจอ", out.textMode === "noText" ? "ไม่มี" : "มี"],
+      ["โหมดข้อความ", out.textMode],
     ].filter(([, v]) => v !== undefined && v !== "" && v !== null)
       .map(([k, v]) => `<span class="pill" title="${esc(v)}">${esc(k)}: ${esc(String(v).slice(0, 22))}</span>`).join("");
   } catch (err) {
     $("previewImagePrompt").textContent = err.message;
     $("previewVideoPrompt").textContent = "—";
+    $("previewCharacterField").classList.add("hidden");
   }
 }
 
@@ -2656,6 +4659,29 @@ function wire() {
     renderQueue();
   });
   $("queueSearch").addEventListener("input", (e) => { view.queueSearch = e.target.value; renderQueue(); });
+
+  // ---- แคปชั่นโพสต์ (Jobs Queue) ----
+  // Applies to the rows on screen, so the filter pills and the search box above
+  // are how one order — or one product's batch — is singled out. Saying so on the
+  // button is what makes that safe: a control that silently rewrites 200 captions
+  // is not one anybody should have to guess about.
+  wireCaptionCount("queueCaption", "queueCaptionCount");
+  $("queueCaptionApply").addEventListener("click", guard(async () => {
+    const caption = $("queueCaption").value.trim();
+    if (!caption) return toast("ยังไม่ได้พิมพ์แคปชั่น", true);
+    const rows = queueRows();
+    if (!rows.length) return toast("ไม่มีงานที่แสดงอยู่ให้ใส่แคปชั่น", true);
+    if (rows.length > 1 && !await askConfirm(`ใส่แคปชั่นให้ ${rows.length} งาน?`, {
+      say: "ทุกงานที่แสดงอยู่ตอนนี้จะใช้แคปชั่นเดียวกัน",
+      note: "กรองด้วยช่องค้นหาด้านบนก่อน ถ้าต้องการใส่ให้บางงาน",
+      ok: "ใส่แคปชั่น",
+    })) return;
+    const out = await api("/api/jobs/caption", { method: "POST", body: { ids: rows.map((j) => j.id), caption } });
+    // Say when a finished order's connect log was rewritten too — that file is
+    // already on disk and the operator has no other way to know it changed.
+    toast(`ใส่แคปชั่นให้ ${out.updated} งานแล้ว`
+      + (out.patched ? ` · แก้ connect log ที่เขียนไปแล้ว ${out.patched} ไฟล์` : ""));
+  }));
 
   $("retryFailed").addEventListener("click", guard(() => api("/api/jobs/retry", { method: "POST", body: {} })));
   $("clearFinished").addEventListener("click", guard(async () => {
@@ -3074,6 +5100,9 @@ function wire() {
       if (kind === "bool") return pushClipCfg({ [key]: el.checked });
       let n = Number(el.value) || 0;
       if (key === "videoCount") n = Math.max(1, Math.min(20, n));
+      // Whole products, never negative — a "-3" here would slice(0, -3) and drop
+      // the LAST three instead of capping, which is not a cap at all.
+      if (key === "maxPerKeyword") n = Math.max(0, Math.floor(n));
       // A max below the min would make the random gap negative; clamp rather
       // than letting the runner silently treat it as zero.
       if (key === "delayMax") n = Math.max(n, Number($("fDelayMin").value) || 0);
@@ -3284,6 +5313,12 @@ function wire() {
     toast("ลบชุดแล้ว");
   }));
 
+  // ---- แคปชั่นโพสต์ (Merge Clip) ----
+  // Not persisted to settings on purpose: a caption belongs to the batch being
+  // merged right now, and one left behind in the rules panel would attach itself
+  // to the next product silently.
+  wireCaptionCount("mergeCaption", "mergeCaptionCount");
+
   $("mergeStart").addEventListener("click", guard(async () => {
     // Nothing ticked means everything, in the order the list shows — which is
     // already merge order (productCards sorts oldest first).
@@ -3299,7 +5334,13 @@ function wire() {
       showFfmpegCheck(probe);
       return toast(`ffmpeg ยังใช้ไม่ได้ — ${probe.steps.find((s) => !s.ok)?.error || probe.error || "ดูผลตรวจด้านขวา"}`, true);
     }
-    const out = await api("/api/merge/start", { method: "POST", body: { clipIds } });
+    // The caption rides along with the batch: it is written onto the merge jobs
+    // now, and the runner puts it in each order's connect log when the encode
+    // finishes. Empty is allowed — a video can be captioned later from the Jobs
+    // Queue page — so this never blocks a merge.
+    const out = await api("/api/merge/start", {
+      method: "POST", body: { clipIds, caption: $("mergeCaption").value.trim() },
+    });
     view.mergePicked.clear();
     toast(`เริ่ม merge แล้ว ${out.jobs?.length || 0} งาน จาก ${chosen.length} สินค้า`);
   }));
@@ -3366,6 +5407,7 @@ function wire() {
   for (const [id, key, cast] of [
     ["videoModel", "videoModel", String], ["imageModel", "imageModel", String],
     ["aspect", "aspect", String], ["textMode", "textMode", String],
+    ["sceneMode", "sceneMode", String],
     ["concurrency", "concurrency", Number],
   ]) {
     $(id).addEventListener("change", () => {
@@ -3375,20 +5417,21 @@ function wire() {
       schedulePreview();
     });
   }
-  // The number box and the "+ เพิ่มฉาก" button drive the SAME list — the count is
-  // `draft.scenes.length`, not a separate field, so the two can never disagree.
-  // "change" rather than "input": on "input" a two-digit entry would fire once at
-  // the first digit ("1" of "12") and trim the list before the second arrives.
+  // The scene count is draft.scenes.length. "change" avoids trimming the list
+  // while the operator is still typing a two-digit number.
   $("sceneCount").addEventListener("change", guard((e) => setSceneCount(e.target.value)));
-  $("extraPrompt").addEventListener("input", (e) => {
-    draft.extraPrompt = e.target.value;
-    markDirty();
-    schedulePreview();
-  });
-  $("addScene").addEventListener("click", guard(async () => {
-    if (!await setSceneCount(draft.scenes.length + 1)) toast(`เพิ่มได้สูงสุด ${MAX_SCENES} ฉาก`);
+  // Switching into extended can make the current scene list illegal. Trimming here
+  // keeps the editor honest; the submit path clamps too, but finding out there
+  // means the operator planned scenes that were never going to run.
+  $("sceneMode").addEventListener("change", guard(async () => {
+    if (draft.scenes.length > sceneCap()) await setSceneCount(sceneCap());
+    renderPresetEditor();
   }));
-  $("previewScene").addEventListener("change", (e) => { view.previewScene = Number(e.target.value); refreshPreview(); });
+  $("previewScene").addEventListener("change", (e) => {
+    view.previewScene = Number(e.target.value);
+    updateTestImageAvailability();
+    refreshPreview();
+  });
   $("previewReroll").addEventListener("click", () => { view.previewProductId = ""; refreshPreview(); });
 
   /** Shared driver for a check button: disable, run, render, report. */
@@ -3435,13 +5478,13 @@ function wire() {
     try {
       const out = await api("/api/test-image", {
         method: "POST",
-        body: { productId: view.previewProductId, presetId: draft.id },
+        body: { productId: view.previewProductId, presetId: draft.id, sceneIndex: view.previewScene, draft },
       });
       $("testImageShot").src = out.url;
       $("testImageResult").classList.remove("hidden");
       toast("สร้างรูปทดสอบสำเร็จ");
     } finally {
-      btn.disabled = false;
+      updateTestImageAvailability();
       btn.textContent = "🧪 ทดสอบสร้างรูป";
     }
   }));
@@ -3481,9 +5524,21 @@ function applyState(next) {
   renderFilterPanel();
   renderClips();
   renderMerge();
+  renderShowcase();
+  renderTiktokAccounts();
+  renderDevices();
+  // Redrawn from the plan already in hand rather than re-fetched: a state push
+  // arrives on every queue event, and re-planning on each one would put a library
+  // read and up to fifty `df` calls behind a job finishing.
+  renderSpread();
+  renderLibrary();
+  renderPostPages();
   renderSettings();
   // Same rule as the sliders: a state push must not overwrite a box being typed in.
   if (document.activeElement !== $("refImages")) $("refImages").value = state.settings?.refImages ?? 3;
+  if (document.activeElement !== $("showcaseHideOos")) {
+    $("showcaseHideOos").checked = state.settings?.tiktok?.hideOutOfStock !== false;
+  }
   renderPresetList();
   if (!draftDirty && draft) {
     // Keep the model dropdowns honest when the extension reports a new Flow tier.
@@ -3509,5 +5564,12 @@ function connect() {
 setInterval(() => { if (view.page === "dashboard" && state?.runner?.draining) renderQueue(); }, 1000);
 
 wire();
+wireShowcase();
+wireTiktokAccounts();
+wireDevices();
+wireSpread();
+wireLibrary();
+wirePostPages();
+for (const key of Object.keys(PHONE_POST)) wirePhonePost(key);
 goto("dashboard");
 connect();

@@ -3,7 +3,7 @@
 //
 // Endpoints are the ones ref5/Shop Tool (ref/FindAff) uses against the same site:
 //   /api/v4/search/search_items    keyword search
-//   /api/v4/pdp/get_pc             product detail page
+//   Product detail: read the rendered Shopee page via background navigation
 //   /api/v3/offer/product/list     affiliate commission — MUST run in a tab on
 //                                  affiliate.shopee.co.th (same-origin, see offer())
 // Parsing/scoring is deliberately left to the bridge — this file stays a thin,
@@ -20,7 +20,7 @@
 
   const REQ = "__bsp_shopee_req";
   const RES = "__bsp_shopee_res";
-  // Search/PDP only work against the www origin — a relative fetch from
+  // Search requests only work against the www origin — a relative fetch from
   // affiliate.shopee.co.th would hit the wrong host and 404.
   const API_ORIGIN = "https://shopee.co.th";
   const pending = new Map();
@@ -53,7 +53,7 @@
     return new Promise((resolve) => {
       const timer = setTimeout(() => { pending.delete(id); resolve(false); }, timeoutMs);
       pending.set(id, { resolve: () => resolve(true), timer });
-      window.postMessage({ tag: REQ, id, url: `${API_ORIGIN}/api/v4/pdp/get_pc?probe=1`, probe: true }, location.origin);
+      window.postMessage({ tag: REQ, id, url: `${API_ORIGIN}/api/v4/search/search_items?probe=1`, probe: true }, location.origin);
     }).then((alive) => {
       helperAlive = alive;
       note({ url: "(probe MAIN-world helper)", ok: alive, info: alive ? "helper พร้อม" : "helper ไม่มี — ใช้ fetch ตรงแทน" });
@@ -172,49 +172,6 @@
       await sleep(600);                     // be a normal-looking client
     }
     return { items: items.slice(0, limit), keyword };
-  }
-
-  // ------------------------------------------------------------------ product
-  async function product({ shopid, itemid }) {
-    if (!shopid || !itemid) throw new Error("ต้องมี shopid และ itemid");
-    const json = await apiGet(`/api/v4/pdp/get_pc?item_id=${itemid}&shop_id=${shopid}&detail_level=0`);
-
-    const data = json?.data;
-    if (!data) throw new Error(json?.error_msg || "Shopee ไม่ได้คืนข้อมูลสินค้า");
-    const item = data.item || data;
-
-    // The image gallery is a SIBLING of `item`, not nested inside it — confirmed
-    // against ref5/Shop Tool's own PDP parser: `data.product_images.images`. A variation's own
-    // photos live separately at `item.tier_variations[0].images`; used only if the
-    // main gallery is somehow empty.
-    const galleryImages = data.product_images?.images
-      || item.tier_variations?.[0]?.images
-      || [];
-
-    // The PDP payload nests differently from search results, so flatten the fields
-    // the bridge expects (it re-uses normaliseItem on whatever shape arrives).
-    return {
-      itemid: String(item.item_id ?? itemid),
-      shopid: String(item.shop_id ?? shopid),
-      name: item.title ?? item.name ?? "",
-      description: item.description ?? "",
-      brand: item.brand ?? item.brand_name ?? "",
-      images: Array.isArray(galleryImages) ? galleryImages : [],
-      image: Array.isArray(galleryImages) ? galleryImages[0] : "",
-      price: item.price ?? item.price_min,
-      price_before_discount: item.price_before_discount ?? 0,
-      historical_sold: item.historical_sold ?? item.sold ?? 0,
-      sold: item.sold ?? 0,
-      stock: item.stock ?? 0,
-      item_rating: item.item_rating ?? {},
-      liked_count: item.liked_count ?? 0,
-      shop_name: data.shop_detailed?.name ?? item.shop_name ?? "",
-      shop_location: item.shop_location ?? "",
-      shopee_verified: Boolean(data.shop_detailed?.is_official_shop),
-      is_preferred_plus_seller: Boolean(data.shop_detailed?.is_preferred_plus_seller),
-      categories: item.categories ?? [],
-      variations: (item.tier_variations ?? []).flatMap((tier) => tier?.options ?? []),
-    };
   }
 
   // ------------------------------------------------------------------ commission
@@ -491,7 +448,6 @@
 
   const HANDLERS = {
     "shopee.search": search,
-    "shopee.product": product,
     "shopee.offer": offer,
     "shopee.offerItem": offerItem,
     "shopee.reviews": reviews,
