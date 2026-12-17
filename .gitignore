@@ -28,3 +28,25 @@ sound/*
 # Portable build output. 650 MB of Electron + bundled ffmpeg, all of it
 # reproducible from source with build-portable.bat.
 dist/
+
+# --- Cleanup & Security ---
+.env
+.env.*
+!.env.example
+!.env.sample
+*.pem
+*.key
+*.bat
+*.cmd
+.claude/
+.team/
+node_modules/
+__pycache__/
+*.pyc
+*.pyo
+dist/
+build/
+*.zip
+*.bak
+*.log
+*-logs.txt
