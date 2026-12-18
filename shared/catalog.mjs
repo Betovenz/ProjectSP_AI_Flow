@@ -20,7 +20,7 @@
 
 // ---------------------------------------------------------------- image models
 export const FLOW_IMAGE_MODELS = [
-  { id: "NARWHAL", label: "Nano Banana 2" },
+  { id: "BELUGA", label: "BELUGA (Nano Banana 2)" },
   { id: "GEM_PIX_2", label: "Nano Banana Pro" },
   { id: "IMAGEN_3_5", label: "Imagen 4" },
 ];
@@ -96,7 +96,7 @@ export const FLOW_VIDEO_MODELS = [
 // The operator's chosen starting point: the free R2V Lite tier, so a fresh
 // install runs at no credit cost until a paid model is picked on purpose.
 export const DEFAULT_VIDEO_MODEL = "veo_3_1_r2v_lite_low_priority";
-export const DEFAULT_IMAGE_MODEL = "NARWHAL";
+export const DEFAULT_IMAGE_MODEL = "BELUGA";
 
 // How many jobs the queue runner is allowed to run at once. 150 matches ref1's own
 // ceiling exactly — bridge/project-runner.mjs's Google Flow claim query is
